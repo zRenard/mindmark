@@ -1010,6 +1010,51 @@ test('édition : clic droit ouvre le menu, actions émises', () => {
   map.destroy();
 });
 
+test('disposition : les enfants dépliés ne chevauchent pas un frère plus large du parent', () => {
+  const src = [
+    '# Trace',
+    '## Masque',
+    '### Masque sens (pas de départ ou d\'arrivée) très long libellé',
+    '#### Détail du sens',
+    '### Court',
+    '#### par zone (cercle de x mètres au départ)',
+    '#### par durée (x min après le départ)',
+    '#### par m',
+    '### Zone d\'exclusion',
+  ].join('\n');
+  const r = parse(src);
+  // boîtes absolues : translate du <g> + géométrie du <rect>
+  const boxes = (svg) =>
+    [...svg.querySelectorAll('g[transform]')].flatMap((g) => {
+      const m = /translate\(([-\d.]+),([-\d.]+)\)/.exec(g.getAttribute('transform'));
+      const rect = g.querySelector(':scope > rect');
+      const t = g.querySelector(':scope > text');
+      if (!m || !rect || !t) return [];
+      const x = Number(m[1]) + Number(rect.getAttribute('x') || 0);
+      const y = Number(m[2]) + Number(rect.getAttribute('y') || 0);
+      return [{ label: t.textContent, x, y, w: Number(rect.getAttribute('width')), h: Number(rect.getAttribute('height')) }];
+    });
+  const overlaps = (bs) => {
+    const found = [];
+    for (let i = 0; i < bs.length; i++)
+      for (let j = i + 1; j < bs.length; j++) {
+        const a = bs[i], b = bs[j];
+        if (a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h) found.push(a.label + ' / ' + b.label);
+      }
+    return found;
+  };
+  const cases = [['map', {}], ['tree', { direction: 'right' }], ['tree', { direction: 'left' }]];
+  for (const [layout, opts] of cases) {
+    const { window, svg } = makeDom();
+    const view = window.createMindmapRenderer(layout, '#mindmap');
+    view.setData(r.root, { ...r.jsonOptions, ...opts });
+    const name = layout + (opts.direction ? ' ' + opts.direction : '');
+    assert.ok(textsOf(svg).includes('par durée (x min après le départ)'), name + ' : branche dépliée');
+    assert.deepEqual(overlaps(boxes(svg)), [], name + ' : aucune boîte ne se chevauche');
+    view.destroy();
+  }
+});
+
 test('édition : double-clic sur une branche (pas seulement une feuille) renomme', async () => {
   for (const layout of ['tree', 'map', 'radial']) {
     const { window, svg } = makeDom();

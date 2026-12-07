@@ -138,6 +138,33 @@ export const RENDERERS_JS: string = String.raw`
     else apply();
   }
 
+  // Position horizontale en colonnes : une colonne par profondeur et par
+  // côté (d.side : 1 à droite, -1 à gauche), aussi large que sa plus large
+  // boîte. Chaîner chaque enfant au bord de son propre parent faisait
+  // chevaucher ses enfants avec un frère plus large du parent, à la même
+  // hauteur. Pose d.bx (bord gauche de la boîte) ; root.bx doit être posé.
+  function layoutColumns(root, gap) {
+    var maxW = {}; // 'côté:profondeur' -> largeur de la plus large boîte
+    root.each(function (d) {
+      if (!d.parent) return;
+      var k = d.side + ':' + d.depth;
+      maxW[k] = Math.max(maxW[k] || 0, d.w);
+    });
+    var edge = {}; // 'côté:profondeur' -> bord de la colonne côté racine
+    root.each(function (d) { // parcours en largeur : colonne parente déjà posée
+      if (!d.parent) return;
+      var k = d.side + ':' + d.depth;
+      if (edge[k] == null) {
+        var pk = d.side + ':' + (d.depth - 1);
+        if (d.depth === 1) edge[k] = d.side === 1 ? root.bx + root.w + gap : root.bx - gap;
+        else edge[k] = d.side === 1 ? edge[pk] + maxW[pk] + gap : edge[pk] - maxW[pk] - gap;
+      }
+      // à droite, boîte alignée sur le bord gauche de la colonne ; à gauche,
+      // sur son bord droit (toujours côté parent)
+      d.bx = d.side === 1 ? edge[k] : edge[k] - d.w;
+    });
+  }
+
   function destroyer(svg) {
     return function () {
       svg.on('.zoom', null);
@@ -258,13 +285,8 @@ export const RENDERERS_JS: string = String.raw`
       // vertical   -> cx = centre horizontal, by = bord haut
       if (horizontal) {
         h.bx = -h.w / 2;
-        h.each(function (d) { d.ry = d.x; });
-        h.each(function (d) {
-          if (!d.parent) return;
-          d.bx = direction === 'right'
-            ? d.parent.bx + d.parent.w + GAP_X
-            : d.parent.bx - GAP_X - d.w;
-        });
+        h.each(function (d) { d.ry = d.x; d.side = direction === 'right' ? 1 : -1; });
+        layoutColumns(h, GAP_X);
       } else {
         h.by = -h.h / 2;
         h.each(function (d) { d.cx = d.x; });
@@ -638,14 +660,9 @@ export const RENDERERS_JS: string = String.raw`
       h.side = 0;
       h.ry = 0;
 
-      // position horizontale : les enfants partent du bord extérieur du parent
+      // position horizontale : colonnes par profondeur, de chaque côté
       h.bx = -h.w / 2; // bx = bord gauche de la boîte
-      h.each(function (d) {
-        if (!d.parent) return;
-        d.bx = d.side === 1
-          ? d.parent.bx + d.parent.w + GAP_X
-          : d.parent.bx - GAP_X - d.w;
-      });
+      layoutColumns(h, GAP_X);
 
       g.selectAll('*').remove();
 
