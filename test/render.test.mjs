@@ -1,0 +1,820 @@
+// Tests de rendu headless des layouts (jsdom + d3 réels).
+// Le code client des renderers (RENDERERS_JS) est évalué dans un DOM
+// simulé, comme le ferait le navigateur ou la webview VSCode.
+// Lancer : npm test (build automatique via pretest)
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const { JSDOM } = require('jsdom');
+const { parse, renderHtml, renameLine, nodeEdit } = require('@mindmark/core');
+const { RENDERERS_JS } = require('@mindmark/core/dist/renderers.js');
+
+const EXAMPLES = new URL('../examples/', import.meta.url);
+const D3_DIST = new URL('../node_modules/d3/dist/d3.min.js', import.meta.url);
+
+function makeDom() {
+  const dom = new JSDOM('<!DOCTYPE html><body><svg id="mindmap"></svg></body>', {
+    runScripts: 'outside-only',
+    pretendToBeVisual: true,
+  });
+  const { window } = dom;
+  // jsdom n'implémente ni getBBox, ni canvas 2d, ni les SVGAnimatedLength
+  // que lit d3-zoom : stubs minimaux
+  window.SVGElement.prototype.getBBox = function () {
+    return { x: -200, y: -150, width: 400, height: 300 };
+  };
+  window.HTMLCanvasElement.prototype.getContext = function () {
+    return { font: '', measureText: (t) => ({ width: t.length * 7 }) };
+  };
+  window.open = () => null; // évite les erreurs "not implemented" de jsdom
+  const svg = window.document.querySelector('#mindmap');
+  Object.defineProperty(svg, 'width', { value: { baseVal: { value: 800 } } });
+  Object.defineProperty(svg, 'height', { value: { baseVal: { value: 600 } } });
+  window.eval(readFileSync(D3_DIST, 'utf8'));
+  window.eval(RENDERERS_JS);
+  return { window, svg };
+}
+
+const fishboneSrc = readFileSync(new URL('fishbone.md', EXAMPLES), 'utf8');
+const result = parse(fishboneSrc);
+const CATS = ['Planification', 'Motivation', 'Environnement', 'Physique', 'Social', 'Outils'];
+
+const textsOf = (svg) => [...svg.querySelectorAll('text')].map((t) => t.textContent);
+// le clic sur le texte remonte au <g> du nœud qui porte le listener
+const clickOn = (window, svg, label) => {
+  const txt = [...svg.querySelectorAll('text')].find((n) => n.textContent === label);
+  assert.ok(txt, 'nœud "' + label + '" présent');
+  txt.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+};
+
+test('parse : layout, titre et lineOffset', () => {
+  assert.equal(result.layout, 'fishbone');
+  assert.equal(result.title, 'Séances manquées');
+  // payload.lines est relatif au contenu ; lineOffset ramène au fichier
+  const [start] = result.root.payload.lines.split(',').map(Number);
+  const fileLines = fishboneSrc.split('\n');
+  assert.equal(fileLines[start + result.lineOffset], '# Séances manquées');
+});
+
+test('renderHtml : les 4 layouts produisent le bon payload', () => {
+  for (const layout of ['tree', 'map', 'radial', 'fishbone']) {
+    const r = parse(fishboneSrc.replace(/layout: \w+/, 'layout: ' + layout));
+    assert.equal(r.layout, layout);
+    const html = renderHtml(r);
+    assert.ok(html.includes('"layout":"' + layout + '"'));
+    assert.ok(html.includes('createMindmapRenderer'));
+  }
+});
+
+test('parse : direction validée (right par défaut)', () => {
+  const withDir = parse('---\nmindmap:\n  direction: left\n---\n# R\n## A\n');
+  assert.equal(withDir.jsonOptions.direction, 'left');
+  const invalid = parse('---\nmindmap:\n  direction: sideways\n---\n# R\n## A\n');
+  assert.equal(invalid.jsonOptions.direction, 'right', 'valeur invalide -> right par défaut');
+  const unset = parse('# R\n## A\n');
+  assert.equal(unset.jsonOptions.direction, 'right', 'absent -> right par défaut');
+});
+
+const treeSrc = [
+  '---', 'title: T', 'mindmap:', '  direction: right',
+  '  palette: ["#4c6ef5", "#37b24d"]', '---',
+  '# Racine', '## Alpha', '### Alpha-1', '## Beta', '',
+].join('\n');
+
+test('tree : la direction oriente la croissance de l\'arbre', () => {
+  // capture le coin (px,py) ET les dimensions de la boîte (w,h) de chaque
+  // nœud, pour comparer les boîtes bord à bord plutôt que des points
+  const positions = (dir) => {
+    const r = parse(treeSrc.replace('direction: right', 'direction: ' + dir));
+    const { window, svg } = makeDom();
+    const tree = window.createMindmapRenderer('tree', '#mindmap');
+    tree.setData(r.root, r.jsonOptions);
+    const byLabel = {};
+    [...svg.querySelectorAll('g[transform]')].forEach((g) => {
+      const t = g.querySelector('text');
+      const rect = g.querySelector('rect');
+      const m = /translate\(([-\d.]+),([-\d.]+)\)/.exec(g.getAttribute('transform'));
+      if (t && rect && m) {
+        byLabel[t.textContent.trim()] = {
+          px: Number(m[1]), py: Number(m[2]),
+          w: Number(rect.getAttribute('width')), h: Number(rect.getAttribute('height')),
+        };
+      }
+    });
+    tree.destroy();
+    return byLabel;
+  };
+
+  const right = positions('right');
+  const left = positions('left');
+  const up = positions('up');
+  const down = positions('down');
+
+  // la boîte racine est centrée sur son propre texte, identiquement
+  // quelle que soit la direction (elle ne "pousse" nulle part)
+  assert.equal(right.Racine.px, left.Racine.px, 'racine centrée pareil en right/left');
+  assert.equal(down.Racine.px, up.Racine.px, 'racine centrée pareil en up/down');
+
+  // right : la boîte d'Alpha est entièrement à droite de celle de la racine
+  assert.ok(right.Alpha.px >= right.Racine.px + right.Racine.w, 'right : Alpha à droite de Racine');
+  // left : la boîte d'Alpha est entièrement à gauche de celle de la racine
+  assert.ok(left.Alpha.px + left.Alpha.w <= left.Racine.px, 'left : Alpha à gauche de Racine');
+  assert.equal(left.Alpha.py, right.Alpha.py, 'left : même étalement vertical que right');
+
+  // down : la boîte d'Alpha est entièrement sous celle de la racine
+  assert.ok(down.Alpha.py >= down.Racine.py + down.Racine.h, 'down : Alpha sous Racine');
+  // up : la boîte d'Alpha est entièrement au-dessus de celle de la racine
+  assert.ok(up.Alpha.py + up.Alpha.h <= up.Racine.py, 'up : Alpha au-dessus de Racine');
+  assert.equal(down.Alpha.px, up.Alpha.px, 'up/down : même étalement horizontal');
+});
+
+test('tree : pliage au clic (racine exclue), expandLevel, notes et liens', () => {
+  const src = [
+    '---', 'mindmap:', '  direction: right', '---',
+    '# Racine',
+    '## [Alpha](https://example.com/a)', '',
+    'Une note sur Alpha.', '',
+    '### Sous-alpha',
+    '## Beta', '',
+  ].join('\n');
+  const r = parse(src);
+  const { window, svg } = makeDom();
+  const opened = [];
+  window.open = (u) => { opened.push(u); return null; };
+
+  const tree = window.createMindmapRenderer('tree', '#mindmap');
+  tree.setData(r.root, r.jsonOptions);
+
+  const texts = () => [...svg.querySelectorAll('text')].map((t) => t.textContent);
+  assert.ok(texts().some((t) => t.includes('Sous-alpha')), 'enfant visible avant pliage');
+
+  // boîtes colorées : une par nœud, racine dans la couleur neutre
+  assert.equal(svg.querySelectorAll('rect').length, 4, 'une boîte par nœud');
+  const rootFill = [...svg.querySelectorAll('rect')][0].getAttribute('fill');
+  assert.equal(rootFill, '#4a72a8', 'boîte racine dans la couleur neutre');
+
+  const alphaText = [...svg.querySelectorAll('text')].find((t) => t.textContent.startsWith('Alpha'));
+  alphaText.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  assert.ok(!texts().some((t) => t.includes('Sous-alpha')), 'branche repliée après clic');
+
+  const rootText = [...svg.querySelectorAll('text')].find((t) => t.textContent.startsWith('Racine'));
+  rootText.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  assert.ok(texts().some((t) => t.includes('Beta')), 'clic sur la racine sans effet : rien de replié');
+
+  // icône de note : élément séparé (comme en map), pas concaténée au texte
+  const noteIcon = [...svg.querySelectorAll('text')].find((t) => t.firstChild && t.firstChild.textContent === '📝');
+  assert.ok(noteIcon, 'icône de note affichée sur Alpha');
+  const linkIcon = [...svg.querySelectorAll('text')].find((t) => t.firstChild && t.firstChild.textContent === '🔗');
+  assert.ok(linkIcon, 'icône de lien affichée sur Alpha');
+  linkIcon.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  assert.deepEqual(opened, ['https://example.com/a'], 'clic sur l\'icône ouvre le lien');
+  tree.destroy();
+
+  // expandLevel : repliement automatique au premier rendu
+  const tree2 = window.createMindmapRenderer('tree', '#mindmap');
+  tree2.setData(r.root, { ...r.jsonOptions, initialExpandLevel: 1 });
+  assert.ok(!textsOf(svg).some((t) => t.includes('Sous-alpha')), 'expandLevel: 1 replie le niveau 2');
+  tree2.destroy();
+});
+
+test('tree : le renommage préserve le lien, comme les autres layouts', () => {
+  const lines = ['# Racine', '', '## [Idée](https://example.com/idee)', ''];
+  const r = parse(lines.join('\n'));
+  const { window, svg } = makeDom();
+  const tree = window.createMindmapRenderer('tree', '#mindmap');
+  tree.setData(r.root, r.jsonOptions);
+
+  const renames = [];
+  window.mindmapNavigation.attachEditing('#mindmap', (line, text) => renames.push({ line, text }));
+  const txt = [...svg.querySelectorAll('text')].find((n) => n.textContent.includes('Idée'));
+  txt.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true }));
+  const input = window.document.querySelector('.mm-edit');
+  assert.equal(input.value, 'Idée', 'pré-rempli avec le seul texte du lien');
+  input.value = 'Nouvelle idée';
+  input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  assert.equal(renames.length, 1);
+  const renamedLine = renameLine(lines[renames[0].line + r.lineOffset], renames[0].text);
+  assert.equal(renamedLine, '## [Nouvelle idée](https://example.com/idee)');
+  tree.destroy();
+});
+
+test('fishbone : tête, arêtes, causes, sous-détails, palette', () => {
+  const { svg } = makeDom();
+  const fb = svg.ownerDocument.defaultView.createMindmapRenderer('fishbone', '#mindmap');
+  fb.setData(result.root, result.jsonOptions);
+  const t = textsOf(svg);
+  assert.ok(t.includes('Séances manquées'), 'tête (racine)');
+  for (const cat of CATS) assert.ok(t.includes(cat), 'grande arête : ' + cat);
+  assert.ok(t.includes('Plan trop ambitieux'), 'cause de niveau 2');
+  assert.ok(t.includes('Volume hebdo irréaliste'), 'sous-détail de niveau 3');
+  assert.ok(svg.querySelectorAll('line').length >= 19, 'colonne + arêtes + lignes');
+  const strokes = new Set([...svg.querySelectorAll('line')].map((l) => l.getAttribute('stroke')));
+  assert.ok(strokes.has('#4c6ef5') && strokes.has('#0ca678'), 'palette appliquée');
+
+  // boîtes colorées : racine + une par catégorie/cause/sous-détail
+  const fills = new Set([...svg.querySelectorAll('rect')].map((r) => r.getAttribute('fill')));
+  assert.equal(svg.querySelector('rect').getAttribute('fill'), '#4a72a8', 'boîte racine neutre');
+  assert.ok(fills.has('#4c6ef5') && fills.has('#0ca678'), 'boîtes des causes dans la palette');
+  assert.ok(svg.querySelectorAll('rect').length >= 22, 'une boîte par nœud (racine incluse)');
+
+  // mise à jour live : le <g> zoomable (et donc le zoom) survit
+  const gBefore = svg.querySelector('g');
+  fb.setData(result.root, result.jsonOptions);
+  assert.equal(svg.querySelector('g'), gBefore, 'zoom conservé entre deux setData');
+  fb.destroy();
+  assert.equal(svg.childNodes.length, 0, 'svg vidé après destroy');
+});
+
+test('radial : rendu, pliage au clic, persistance, expandLevel', () => {
+  const { window, svg } = makeDom();
+  const rad = window.createMindmapRenderer('radial', '#mindmap');
+  rad.setData(result.root, result.jsonOptions);
+  assert.ok(textsOf(svg).includes('Pluie'), 'feuille profonde affichée');
+  assert.ok(svg.querySelectorAll('path').length >= 15, 'liens radiaux');
+  assert.ok(svg.querySelectorAll('rect').length >= 20, 'une boîte colorée par nœud');
+  assert.equal(svg.querySelector('rect').getAttribute('fill'), '#4a72a8', 'boîte racine neutre');
+
+  clickOn(window, svg, 'Environnement');
+  let t = textsOf(svg);
+  assert.ok(!t.includes('Météo') && !t.includes('Pluie'), 'branche repliée au clic');
+  assert.ok(t.includes('Motivation'), 'les autres branches restent visibles');
+  rad.setData(result.root, result.jsonOptions);
+  assert.ok(!textsOf(svg).includes('Météo'), 'repli conservé après setData');
+  clickOn(window, svg, 'Environnement');
+  assert.ok(textsOf(svg).includes('Pluie'), 'branche restaurée après re-clic');
+  rad.destroy();
+
+  const rad2 = window.createMindmapRenderer('radial', '#mindmap');
+  rad2.setData(result.root, { ...result.jsonOptions, initialExpandLevel: 1 });
+  t = textsOf(svg);
+  assert.ok(t.includes('Environnement') && !t.includes('Météo'), 'expandLevel: 1 respecté');
+  clickOn(window, svg, 'Environnement');
+  assert.ok(textsOf(svg).includes('Météo'), 'dépliable au clic malgré expandLevel');
+  rad2.destroy();
+});
+
+test('map : deux côtés, boîtes, boutons +/−, pliage', () => {
+  const { window, svg } = makeDom();
+  const map = window.createMindmapRenderer('map', '#mindmap');
+  map.setData(result.root, result.jsonOptions);
+  const t = textsOf(svg);
+  for (const cat of CATS) assert.ok(t.includes(cat), 'branche : ' + cat);
+  const xs = [...svg.querySelectorAll('g[transform^="translate"]')]
+    .map((n) => Number(/translate\((-?[\d.]+)/.exec(n.getAttribute('transform'))[1]))
+    .filter((x) => !Number.isNaN(x));
+  assert.ok(xs.some((x) => x < -50) && xs.some((x) => x > 50), 'branches des deux côtés');
+  assert.ok(svg.querySelectorAll('rect').length >= 20, 'une boîte par nœud');
+  assert.ok(t.filter((s) => s === '−').length >= 6, 'boutons − sur les nœuds dépliés');
+
+  clickOn(window, svg, 'Environnement');
+  assert.ok(!textsOf(svg).includes('Météo'), 'branche repliée au clic');
+  assert.ok(textsOf(svg).includes('+'), 'bouton + sur le nœud replié');
+  map.setData(result.root, result.jsonOptions);
+  assert.ok(!textsOf(svg).includes('Météo'), 'repli conservé après setData');
+  clickOn(window, svg, 'Environnement');
+  assert.ok(textsOf(svg).includes('Pluie'), 'branche restaurée');
+  map.destroy();
+});
+
+test('renameLine : préserve l\'URL d\'un lien markdown', () => {
+  assert.equal(
+    renameLine('## [Idée interface](https://example.com/idee)', 'Nouvelle idée'),
+    '## [Nouvelle idée](https://example.com/idee)',
+    'lien seul : URL préservée, texte renommé'
+  );
+  assert.equal(
+    renameLine('# 🦊 [Mindmark](link.md)', 'Renard'),
+    '# 🦊 [Renard](link.md)',
+    'préfixe (emoji) avant le lien préservé'
+  );
+  assert.equal(
+    renameLine('### Doc [externe](https://example.com/doc) (v2)', 'ext.'),
+    '### Doc [ext.](https://example.com/doc) (v2)',
+    'texte avant ET après le lien préservé'
+  );
+  assert.equal(
+    renameLine('## [Titre](link.md) <!-- {"color": "#f00"} -->', 'Nouveau'),
+    '## [Nouveau](link.md) <!-- {"color": "#f00"} -->',
+    'lien et commentaire de style préservés ensemble'
+  );
+  assert.equal(
+    renameLine('## [Titre](url)', 'a [b] c'),
+    '## [a b c](url)',
+    'crochets dans le nouveau texte neutralisés (ne casse pas la syntaxe)'
+  );
+  // sans lien : comportement inchangé (tout le corps est remplacé)
+  assert.equal(renameLine('## Sans lien', 'Autre'), '## Autre');
+});
+
+test('renameLine : titres, listes, préservation du commentaire de style', () => {
+  assert.equal(renameLine('## Ancien titre', 'Nouveau'), '## Nouveau');
+  assert.equal(renameLine('#### Profond', 'Autre nom'), '#### Autre nom');
+  assert.equal(renameLine('- item', 'mieux'), '- mieux');
+  assert.equal(renameLine('  * imbriqué', 'x'), '  * x');
+  assert.equal(renameLine('3. troisième', 'premier'), '3. premier');
+  assert.equal(
+    renameLine('## Titre <!-- {"color": "#f00"} -->', 'Renommé'),
+    '## Renommé <!-- {"color": "#f00"} -->'
+  );
+  assert.equal(renameLine('du texte simple', 'x'), null, 'ligne non renommable');
+  assert.equal(renameLine('## Titre', '   '), null, 'texte vide refusé');
+  assert.equal(renameLine('## Titre', 'a\nb'), '## a b', 'retours à la ligne aplatis');
+});
+
+test('profondeur > 6 : ####### et au-delà deviennent des nœuds', () => {
+  const deep = [
+    '# Racine', '',
+    '## Session',
+    '### Stats',
+    '#### Distance',
+    '##### Mensuel',
+    '###### Nombre de km', '',
+    '####### Période', '',
+    'Par an, par semaines, par sports (du texte, pas un nœud).', '',
+    '######## Détail',
+    '####### Autre période', '',
+    '###### Autre h6',
+  ].join('\n');
+  const r = parse(deep);
+
+  // la hiérarchie descend bien sous le h6
+  const flat = [];
+  (function walk(n, parent) {
+    flat.push({ n, parent });
+    (n.children || []).forEach((c) => walk(c, n));
+  })(r.root, null);
+  // markmap encode les contenus en HTML (é -> &#xe9;)
+  const labelOf = (x) =>
+    String(x.n.content).replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCharCode(parseInt(h, 16)));
+  const km = flat.find((x) => labelOf(x) === 'Nombre de km');
+  // un paragraphe dans la zone profonde enrobe le contenu du li dans du
+  // HTML : on cherche par inclusion
+  const periode = flat.find((x) => labelOf(x).includes('Période') && !labelOf(x).includes('Autre'));
+  const detail = flat.find((x) => labelOf(x).includes('Détail'));
+  assert.ok(km && periode && detail, 'tous les niveaux présents');
+  assert.equal(periode.parent, km.n, '####### est enfant du ######');
+  assert.equal(detail.parent, periode.n, '######## est enfant du ####### malgré le paragraphe');
+  assert.ok(flat.find((x) => labelOf(x) === 'Autre h6'), 'le h6 suivant reste à sa place');
+
+  // le texte libre ne crée pas de nœud (seuls les # font des nœuds)
+  assert.ok(!flat.some((x) => labelOf(x).includes('pas un nœud') && !labelOf(x).includes('Période')),
+    'le paragraphe n\'est pas un nœud');
+  assert.ok(!flat.some((x) => x.n.payload && (x.n.payload.tag === 'ul' || x.n.payload.tag === 'ol')),
+    'pas de nœud enveloppe vide');
+
+  // payload.lines pointe la vraie ligne du fichier (navigation/édition)
+  const lines = deep.split('\n');
+  const [start] = String(periode.n.payload.lines).split(',').map(Number);
+  assert.equal(lines[start + r.lineOffset], '####### Période');
+
+  // édition à ces profondeurs
+  assert.deepEqual(
+    nodeEdit(lines, 'addChild', lines.indexOf('###### Nombre de km')).insert,
+    ['####### Nouveau nœud'],
+    'un h6 peut recevoir un enfant'
+  );
+  assert.equal(
+    renameLine('####### Période', 'Trimestre'),
+    '####### Trimestre',
+    'renommage au-delà de h6'
+  );
+  const del = nodeEdit(lines, 'delete', lines.indexOf('####### Période'));
+  const removed = lines.slice(del.start, del.end);
+  assert.ok(removed.includes('######## Détail'), 'les descendants partent avec');
+  assert.ok(!removed.includes('####### Autre période'), 'le frère survit');
+});
+
+test('notes : le texte libre est signalé par payload.notes et une icône', () => {
+  const src = [
+    '# Racine', '',
+    '## Idée interface', '',
+    'Un croquis vaut mieux qu\'un long discours.',
+    'Deuxième ligne de note.', '',
+    '## Sans note',
+    '### Enfant', '',
+    'Note de l\'enfant seulement.', '',
+    '####### Profond', '',
+    'Note en zone profonde.', '',
+  ].join('\n');
+  const r = parse(src);
+
+  const flat = [];
+  (function walk(n) { flat.push(n); (n.children || []).forEach(walk); })(r.root);
+  const notesOf = (label) => {
+    const n = flat.find((x) => String(x.content).includes(label));
+    return n && n.payload ? n.payload.notes : undefined;
+  };
+  assert.equal(
+    notesOf('interface'),
+    'Un croquis vaut mieux qu\'un long discours.\nDeuxième ligne de note.',
+    'note multi-lignes détectée'
+  );
+  assert.equal(notesOf('Sans note'), undefined, 'pas de note -> pas de flag');
+  assert.equal(notesOf('Enfant'), 'Note de l\'enfant seulement.', 'note rattachée au bon titre');
+  assert.equal(notesOf('Profond'), 'Note en zone profonde.', 'note détectée au-delà de h6');
+
+  // les items de liste et les blocs de code sont des nœuds, pas des notes
+  const withList = parse(
+    ['# R', '## Courses', '- Pommes', '- Poires', '## Code', 'Texte.', '```', '# pas une note', '```'].join('\n')
+  );
+  const byLabel = (n, l) => (String(n.content).includes(l) ? n : (n.children || []).map((c) => byLabel(c, l)).find(Boolean));
+  assert.equal(byLabel(withList.root, 'Courses').payload.notes, undefined, 'liste seule -> pas de note');
+  assert.equal(byLabel(withList.root, 'Code').payload.notes, 'Texte.', 'contenu du bloc de code exclu');
+
+  // la vue map affiche l'icône et l'infobulle, et le renommage reste propre
+  const { window, svg } = makeDom();
+  const map = window.createMindmapRenderer('map', '#mindmap');
+  map.setData(r.root, r.jsonOptions);
+  const icons = [...svg.querySelectorAll('text')].filter((t) => t.textContent === '📝');
+  assert.equal(icons.length, 3, 'une icône par nœud annoté');
+  const titles = [...svg.querySelectorAll('title')].map((t) => t.textContent);
+  assert.ok(titles.some((t) => t.includes('croquis')), 'texte de la note en infobulle');
+
+  window.mindmapNavigation.attachEditing('#mindmap', () => {});
+  const txt = [...svg.querySelectorAll('text')].find((n) => n.textContent === 'Idée interface');
+  txt.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true }));
+  const input = window.document.querySelector('.mm-edit');
+  assert.equal(input.value, 'Idée interface', 'le champ de renommage ignore l\'icône');
+  map.destroy();
+});
+
+test('liens : icône cliquable sur les titres contenant [texte](url)', () => {
+  const src = [
+    '# 🦊 [Mindmark](link.md)', '',
+    '## [Idée interface](https://example.com/idee)',
+    '### Enfant', '',
+    '## Sans lien', '',
+  ].join('\n');
+  const r = parse(src);
+
+  const flat = [];
+  (function walk(n) { flat.push(n); (n.children || []).forEach(walk); })(r.root);
+  const linkOfNode = (label) => {
+    const n = flat.find((x) => String(x.content).includes(label));
+    return n && n.content.match(/href="([^"]+)"/);
+  };
+  assert.ok(linkOfNode('Mindmark')[1] === 'link.md', 'lien relatif détecté sur la racine');
+  assert.ok(linkOfNode('interface')[1] === 'https://example.com/idee', 'lien absolu détecté');
+  assert.equal(linkOfNode('Sans lien'), null, 'pas de lien -> pas de <a>');
+
+  const { window, svg } = makeDom();
+  const opened = [];
+  window.open = (url) => { opened.push(url); return null; };
+
+  const map = window.createMindmapRenderer('map', '#mindmap');
+  map.setData(r.root, r.jsonOptions);
+  // textContent inclut le <title> enfant (infobulle) : on ne garde que
+  // les <text> dont le premier nœud de texte est l'icône
+  const iconOn = (label) =>
+    [...svg.querySelectorAll('g')]
+      .find((g) => g.querySelector('text') && g.querySelector('text').textContent === label)
+      .querySelector('text + text');
+  const icons = [...svg.querySelectorAll('text')].filter(
+    (t) => t.firstChild && t.firstChild.textContent === '🔗'
+  );
+  assert.equal(icons.length, 2, 'une icône par nœud avec lien');
+
+  // clic sur l'icône du nœud "Idée interface" (qui a un enfant repliable)
+  // : ouvre le lien SANS déclencher le pliage
+  assert.ok(textsOf(svg).includes('Enfant'), 'enfant visible avant le clic');
+  iconOn('Idée interface').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  assert.deepEqual(opened, ['https://example.com/idee'], 'window.open appelé avec la bonne URL');
+  assert.ok(textsOf(svg).includes('Enfant'), 'le clic sur l\'icône n\'a pas replié le nœud');
+  map.destroy();
+
+  // radial : même comportement (icône dans un <text> séparé, comme en map)
+  const rad = window.createMindmapRenderer('radial', '#mindmap');
+  opened.length = 0;
+  rad.setData(r.root, r.jsonOptions);
+  const linkIcon = [...svg.querySelectorAll('text')].find(
+    (t) => t.firstChild && t.firstChild.textContent === '🔗'
+  );
+  assert.ok(linkIcon, 'icône de lien présente en radial');
+  linkIcon.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  assert.ok(opened.includes('https://example.com/idee') || opened.includes('link.md'));
+  rad.destroy();
+});
+
+test('édition : renommer un nœud avec lien préserve l\'URL', () => {
+  const lines = ['# 🦊 [Mindmark](link.md)', '', '## Sans lien', ''];
+  const src = lines.join('\n');
+  const r = parse(src);
+
+  const { window, svg } = makeDom();
+  const map = window.createMindmapRenderer('map', '#mindmap');
+  map.setData(r.root, r.jsonOptions);
+
+  const renames = [];
+  window.mindmapNavigation.attachEditing('#mindmap', (line, text) => renames.push({ line, text }));
+  const txt = [...svg.querySelectorAll('text')].find((n) => n.textContent.includes('Mindmark'));
+  txt.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true }));
+
+  const input = window.document.querySelector('.mm-edit');
+  assert.ok(input, 'champ d\'édition affiché');
+  assert.equal(input.value, 'Mindmark', 'pré-rempli avec le seul texte du lien (pas l\'emoji)');
+
+  input.value = 'Renard';
+  input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  assert.equal(renames.length, 1);
+  assert.equal(renames[0].text, 'Renard');
+
+  // applique l'édition à la ligne réelle du fichier, comme le ferait
+  // l'extension ou la CLI : l'URL et l'emoji doivent survivre
+  const renamedLine = renameLine(lines[renames[0].line + r.lineOffset], renames[0].text);
+  assert.equal(renamedLine, '# 🦊 [Renard](link.md)');
+  map.destroy();
+});
+
+test('liens : mindmapOpenLink (VSCode) prioritaire sur window.open (navigateur)', () => {
+  const src = ['# 🦊 [Mindmark](link.md)', ''].join('\n');
+  const r = parse(src);
+  const { window, svg } = makeDom();
+
+  const openCalls = [];
+  const relayed = [];
+  window.open = (url) => { openCalls.push(url); return null; };
+  // simule ce que index.ts pose quand acquireVsCodeApi() existe
+  window.mindmapOpenLink = (href) => relayed.push(href);
+
+  const map = window.createMindmapRenderer('map', '#mindmap');
+  map.setData(r.root, r.jsonOptions);
+  const icon = [...svg.querySelectorAll('text')].find((t) => t.firstChild && t.firstChild.textContent === '🔗');
+  icon.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+
+  assert.deepEqual(relayed, ['link.md'], 'relayé à mindmapOpenLink (chemin webview VSCode)');
+  assert.deepEqual(openCalls, [], 'window.open NON appelé quand mindmapOpenLink existe');
+  map.destroy();
+});
+
+test('fishbone : titre, catégorie et cause avec lien restent cliquables', () => {
+  const src = readFileSync(new URL('fishbone.md', EXAMPLES), 'utf8').replace(
+    '## Planification',
+    '## [Planification](https://example.com/plan)'
+  );
+  const r = parse(src);
+  const { window, svg } = makeDom();
+  const opened = [];
+  window.open = (url) => { opened.push(url); return null; };
+
+  const fb = window.createMindmapRenderer('fishbone', '#mindmap');
+  fb.setData(r.root, r.jsonOptions);
+  const label = [...svg.querySelectorAll('text')].find((t) => t.textContent.includes('Planification'));
+  assert.ok(label.textContent.includes('🔗'), 'icône de lien inline sur la catégorie');
+  label.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  assert.deepEqual(opened, ['https://example.com/plan']);
+  fb.destroy();
+});
+
+test('nodeEdit : ajout et suppression de sections', () => {
+  const lines = fishboneSrc.split('\n');
+  const envLine = lines.indexOf('## Environnement');
+  const meteoLine = lines.indexOf('### Météo');
+
+  // addChild : dernier enfant, en fin de section (après Matériel indisponible)
+  const child = nodeEdit(lines, 'addChild', envLine);
+  assert.equal(child.start, child.end, 'insertion pure');
+  assert.deepEqual(child.insert, ['### Nouveau nœud']);
+  assert.equal(lines[child.start - 1], '### Matériel indisponible', 'inséré en fin de section');
+
+  // addChild sous un ### : niveau ####, après les #### existants
+  const subChild = nodeEdit(lines, 'addChild', meteoLine);
+  assert.deepEqual(subChild.insert, ['#### Nouveau nœud']);
+  assert.equal(lines[subChild.start - 1], '#### Nuit tôt en hiver');
+
+  // addSibling : même niveau, après la section entière
+  const sibling = nodeEdit(lines, 'addSibling', envLine);
+  assert.deepEqual(sibling.insert, ['## Nouveau nœud']);
+  assert.equal(sibling.start, child.start, 'même point d\'insertion que le dernier enfant');
+
+  // delete : toute la section (titre + sous-sections)
+  const del = nodeEdit(lines, 'delete', envLine);
+  assert.equal(del.start, envLine);
+  assert.deepEqual(del.insert, []);
+  const removed = lines.slice(del.start, del.end);
+  assert.ok(removed.includes('#### Pluie'), 'les descendants partent avec la section');
+  assert.ok(!removed.includes('## Physique'), 'la section suivante est préservée');
+
+  // garde-fous
+  const rootLine = lines.indexOf('# Séances manquées');
+  assert.equal(nodeEdit(lines, 'delete', rootLine), null, 'racine non supprimable');
+  assert.equal(nodeEdit(lines, 'addSibling', rootLine), null, 'pas de frère pour la racine');
+  assert.ok(nodeEdit(lines, 'addChild', rootLine), 'mais un enfant de racine est permis');
+  assert.equal(nodeEdit(lines, 'delete', 0), null, 'ligne non-titre refusée');
+  assert.equal(nodeEdit(lines, 'inconnu', envLine), null, 'action inconnue refusée');
+});
+
+test('nodeEdit : les # dans un bloc de code ne sont pas des titres', () => {
+  const lines = [
+    '# R',
+    '## A',
+    '```bash',
+    '# commentaire shell',
+    '```',
+    '### A1',
+    '~~~',
+    '## faux titre',
+    '~~~',
+    '## B',
+    '',
+  ];
+  // supprimer A emporte tout le bloc de code et A1, pas seulement "## A" + "```bash"
+  const del = nodeEdit(lines, 'delete', 1);
+  assert.deepEqual([del.start, del.end], [1, 9], 'section A complète, B préservée');
+
+  // addChild sur A : inséré après A1 et le bloc ~~~, jamais dans un bloc de code
+  const child = nodeEdit(lines, 'addChild', 1);
+  assert.equal(child.start, 9);
+
+  // une ligne # dans un bloc n'est pas éditable comme un nœud
+  assert.equal(nodeEdit(lines, 'delete', 3), null, 'commentaire shell non supprimable');
+  assert.equal(nodeEdit(lines, 'addChild', 7), null, 'faux titre dans ~~~ ignoré');
+});
+
+test('édition : clic droit ouvre le menu, actions émises', () => {
+  const { window, svg } = makeDom();
+  const map = window.createMindmapRenderer('map', '#mindmap');
+  map.setData(result.root, result.jsonOptions);
+
+  const actions = [];
+  window.mindmapNavigation.attachActions('#mindmap', (action, line) => actions.push({ action, line }));
+  const contextOn = (label) => {
+    const txt = [...svg.querySelectorAll('text')].find((n) => n.textContent === label);
+    assert.ok(txt, 'nœud "' + label + '" présent');
+    txt.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true }));
+  };
+
+  // nœud ordinaire : 3 actions
+  contextOn('Environnement');
+  let menu = window.document.querySelector('.mm-menu');
+  assert.ok(menu, 'menu affiché');
+  let buttons = [...menu.querySelectorAll('button')];
+  assert.deepEqual(
+    buttons.map((b) => b.textContent),
+    ['Ajouter un nœud enfant', 'Ajouter un nœud frère', 'Supprimer la branche']
+  );
+  buttons.find((b) => b.textContent === 'Supprimer la branche').click();
+  assert.equal(window.document.querySelector('.mm-menu'), null, 'menu refermé');
+  assert.equal(actions.length, 1);
+  assert.equal(actions[0].action, 'delete');
+  const fileLines = fishboneSrc.split('\n');
+  assert.equal(fileLines[actions[0].line + result.lineOffset], '## Environnement', 'bonne ligne visée');
+
+  // racine : seulement "ajouter un enfant"
+  contextOn('Séances manquées');
+  menu = window.document.querySelector('.mm-menu');
+  buttons = [...menu.querySelectorAll('button')];
+  assert.deepEqual(buttons.map((b) => b.textContent), ['Ajouter un nœud enfant'], 'racine protégée');
+  buttons[0].click();
+  assert.equal(actions[1].action, 'addChild');
+  map.destroy();
+});
+
+test('édition : double-clic ouvre un champ, Entrée renomme, Échap annule', () => {
+  const { window, svg } = makeDom();
+  const map = window.createMindmapRenderer('map', '#mindmap');
+  map.setData(result.root, result.jsonOptions);
+
+  const renames = [];
+  window.mindmapNavigation.attachEditing('#mindmap', (line, text) => renames.push({ line, text }));
+  const dblclickOn = (label) => {
+    const txt = [...svg.querySelectorAll('text')].find((n) => n.textContent === label);
+    assert.ok(txt, 'nœud "' + label + '" présent');
+    txt.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true }));
+  };
+
+  // Entrée valide
+  dblclickOn('Motivation');
+  let input = window.document.querySelector('.mm-edit');
+  assert.ok(input, 'champ d\'édition affiché');
+  assert.equal(input.value, 'Motivation', 'pré-rempli avec le texte du nœud');
+  input.value = 'Discipline';
+  input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  assert.equal(renames.length, 1, 'rename émis');
+  assert.equal(renames[0].text, 'Discipline');
+  const fileLines = fishboneSrc.split('\n');
+  assert.equal(fileLines[renames[0].line + result.lineOffset], '## Motivation', 'bonne ligne visée');
+  assert.equal(window.document.querySelector('.mm-edit'), null, 'champ retiré');
+
+  // Échap annule
+  dblclickOn('Physique');
+  input = window.document.querySelector('.mm-edit');
+  input.value = 'Peu importe';
+  input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  assert.equal(renames.length, 1, 'aucun rename émis sur Échap');
+  assert.equal(window.document.querySelector('.mm-edit'), null, 'champ retiré');
+
+  // texte inchangé -> pas de rename
+  dblclickOn('Social');
+  input = window.document.querySelector('.mm-edit');
+  input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  assert.equal(renames.length, 1, 'pas de rename si texte identique');
+  map.destroy();
+});
+
+test('serve : POST /edit renomme dans le fichier et notifie via SSE', async () => {
+  const { mkdtempSync, writeFileSync, readFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { spawn } = await import('node:child_process');
+
+  const dir = mkdtempSync(join(tmpdir(), 'mindmap-test-'));
+  const file = join(dir, 'doc.md');
+  writeFileSync(file, fishboneSrc);
+  const cli = new URL('../packages/cli/dist/index.js', import.meta.url).pathname
+    .replace(/^\/([A-Za-z]:)/, '$1'); // chemin Windows
+  const port = 8971;
+  const child = spawn(process.execPath, [cli, 'serve', file, '-p', String(port)], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  try {
+    await new Promise((resolve, reject) => {
+      child.stdout.on('data', (d) => d.toString().includes('http://localhost') && resolve());
+      child.on('error', reject);
+      setTimeout(() => reject(new Error('serveur non démarré')), 10000);
+    });
+
+    const fileLines = fishboneSrc.split('\n');
+    const line = fileLines.indexOf('## Motivation');
+    const res = await fetch('http://localhost:' + port + '/edit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'rename', line, text: 'Discipline' }),
+    });
+    assert.equal(res.status, 204);
+    assert.ok(readFileSync(file, 'utf8').includes('## Discipline'), 'fichier réécrit');
+
+    // ligne non renommable -> 422, fichier intact
+    const bad = await fetch('http://localhost:' + port + '/edit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'rename', line: 0, text: 'x' }),
+    });
+    assert.equal(bad.status, 422);
+
+    // addChild : nouveau nœud en fin de section
+    const post = (msg) => fetch('http://localhost:' + port + '/edit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(msg),
+    });
+    let cur = readFileSync(file, 'utf8').split(/\r?\n/);
+    const addRes = await post({ type: 'addChild', line: cur.indexOf('## Environnement') });
+    assert.equal(addRes.status, 204);
+    cur = readFileSync(file, 'utf8').split(/\r?\n/);
+    const newIdx = cur.indexOf('### Nouveau nœud');
+    assert.ok(newIdx > 0, 'nœud ajouté');
+    assert.equal(cur[newIdx - 1], '### Matériel indisponible', 'en dernier enfant de la section');
+
+    // delete : la section disparaît, la suivante survit
+    const delRes = await post({ type: 'delete', line: cur.indexOf('## Environnement') });
+    assert.equal(delRes.status, 204);
+    const after = readFileSync(file, 'utf8');
+    assert.ok(!after.includes('## Environnement') && !after.includes('#### Pluie'), 'section supprimée');
+    assert.ok(after.includes('## Physique'), 'section suivante intacte');
+
+    // suppression de la racine refusée
+    cur = after.split(/\r?\n/);
+    const delRoot = await post({ type: 'delete', line: cur.indexOf('# Séances manquées') });
+    assert.equal(delRoot.status, 422);
+  } finally {
+    child.kill();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('navigation : Ctrl+clic -> ligne du titre, surlignage par ligne', () => {
+  const { window, svg } = makeDom();
+  const map = window.createMindmapRenderer('map', '#mindmap');
+  map.setData(result.root, result.jsonOptions);
+
+  const revealed = [];
+  window.mindmapNavigation.attach('#mindmap', (line) => revealed.push(line));
+
+  // clic simple : pliage, pas de reveal
+  clickOn(window, svg, 'Environnement');
+  assert.equal(revealed.length, 0, 'clic simple = pliage seulement');
+  clickOn(window, svg, 'Environnement'); // rouvre
+
+  // Ctrl+clic : reveal sans plier
+  const txt = [...svg.querySelectorAll('text')].find((n) => n.textContent === 'Environnement');
+  txt.dispatchEvent(new window.MouseEvent('click', { bubbles: true, ctrlKey: true }));
+  assert.equal(revealed.length, 1, 'reveal émis');
+  assert.ok(textsOf(svg).includes('Météo'), 'Ctrl+clic ne replie pas');
+  // la ligne pointée (+ lineOffset) est bien celle du titre dans le fichier
+  const fileLines = fishboneSrc.split('\n');
+  assert.equal(fileLines[revealed[0] + result.lineOffset], '## Environnement');
+
+  // surlignage : ligne du titre, puis ligne dans le corps de la section
+  const lineOf = (s) => fileLines.indexOf(s) - result.lineOffset;
+  window.mindmapNavigation.highlight('#mindmap', lineOf('## Environnement'));
+  let active = svg.querySelector('.mm-active');
+  assert.ok(active && active.textContent.includes('Environnement'), 'nœud surligné');
+  window.mindmapNavigation.highlight('#mindmap', lineOf('#### Pluie'));
+  active = svg.querySelector('.mm-active');
+  assert.ok(active && active.textContent.includes('Pluie'), 'surlignage suit le curseur');
+  assert.equal(svg.querySelectorAll('.mm-active').length, 1, 'un seul nœud surligné');
+  map.destroy();
+});

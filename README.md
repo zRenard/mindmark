@@ -1,0 +1,156 @@
+# Mindmark
+
+Visualise (v1) puis édite (v2) des fichiers markdown en vue mindmap.
+Utilisable via une extension VSCode ou en ligne de commande.
+
+## Prérequis
+
+- Node.js >= 20 (npm >= 7 pour les workspaces, inclus)
+
+## Installation
+
+```bash
+npm install
+npm run build
+npm test        # build + tests de rendu headless (jsdom)
+```
+
+## CLI
+
+```bash
+# Génère un HTML autonome
+node packages/cli/dist/index.js render examples/demo.md -o carte.html
+
+# Serveur local avec rechargement à chaque sauvegarde
+node packages/cli/dist/index.js serve examples/demo.md
+# puis ouvrir http://localhost:8137
+```
+
+Pour disposer de la commande `mindmark` globalement pendant le dev :
+
+```bash
+cd packages/cli && npm link
+mindmark render ../../examples/demo.md
+```
+
+## Extension VSCode (mode développement)
+
+1. Ouvrir la racine du repo dans VSCode (`File > Open Folder`)
+2. `F5` (« Lancer l'extension ») : le projet se compile puis une fenêtre
+   *Extension Development Host* s'ouvre, directement sur le dossier `examples/`
+3. Y ouvrir un fichier `.md` (par ex. `demo.md`)
+4. Cliquer sur l'icône mindmap dans la barre de titre de l'éditeur,
+   ou `Ctrl+K M` — l'aperçu s'ouvre à côté et se met à jour pendant la frappe
+
+Navigation et édition entre l'éditeur et la vue :
+
+- `Ctrl+clic` (`Cmd+clic` sur Mac) sur un nœud → le curseur saute sur le titre
+  correspondant dans le fichier
+- déplacer le curseur dans le fichier → le nœud correspondant est surligné en
+  orange dans la vue (le titre de la section courante, ou le plus proche au-dessus)
+- **double-clic sur un nœud → renommage** : un champ s'ouvre sur place,
+  `Entrée` valide (le titre est réécrit dans le markdown), `Échap` annule
+- **clic droit sur un nœud → menu d'actions** : ajouter un nœud enfant,
+  ajouter un nœud frère, supprimer la branche (titre, corps et sous-sections).
+  La racine est protégée : on ne peut ni la supprimer ni lui donner un frère.
+  Après un ajout dans VSCode, le texte du nouveau nœud est sélectionné dans
+  l'éditeur, prêt à être tapé.
+
+L'édition fonctionne aussi dans le navigateur en mode `serve` (le fichier est
+réécrit) ; seul le HTML statique de `render` n'est pas éditable.
+
+## Métadonnées de design (frontmatter)
+
+```yaml
+---
+mindmap:
+  layout: tree           # disposition : tree | map | radial | fishbone
+  direction: right       # tree seulement : right | left | up | down
+  palette: ["#4c6ef5", "#37b24d", "#f59f00"]  # couleurs des branches
+  expandLevel: 2         # profondeur dépliée à l'ouverture
+---
+```
+
+### Dispositions
+
+Les quatre dispositions partagent le même style de nœud : boîtes arrondies
+colorées par branche (couleur héritée depuis le niveau 1), texte contrasté
+automatiquement (clair sur fond foncé, foncé sur fond clair), racine dans une
+couleur neutre dédiée.
+
+- **tree** (défaut) : arbre à sens unique — clic sur un nœud pour replier/déplier sa branche
+  (racine exclue), bouton +/− au bord de la boîte. `direction` choisit le sens de
+  croissance :
+  - `right` (défaut) : racine à gauche, branches vers la droite
+  - `left` : racine à droite, branches vers la gauche (miroir de `right`)
+  - `down` : racine en haut, branches vers le bas
+  - `up` : racine en bas, branches vers le haut
+- **map** : carte mentale classique — racine au centre, branches réparties des deux côtés
+- **radial** : arbre en étoile autour du sujet central — les boîtes restent verticales
+  (non tournées) à tous les angles pour rester lisibles ; seule leur position suit le rayon
+- **fishbone** : diagramme d'Ishikawa (causes-effet) — se lit sur 3 niveaux
+  (`##` = grandes arêtes, `###` = causes, `####` = sous-détails ; au-delà non affiché).
+  Racine, catégories, causes et sous-détails ont chacun leur boîte colorée
+
+`direction` n'a d'effet qu'en `layout: tree` ; ignoré silencieusement ailleurs.
+
+### Liens
+
+Un lien markdown dans un titre (`# 🦊 [Mindmark](link.md)`) affiche une
+icône 🔗 cliquable sur le nœud, qui ouvre l'URL dans un nouvel onglet. Cliquer
+sur l'icône n'affecte pas le pliage du nœud. Fonctionne avec des liens relatifs
+(vers un autre fichier) ou absolus (`https://...`).
+
+Le double-clic sur un tel nœud ne propose que le texte du lien à l'édition
+(pas le texte autour, comme l'emoji `🦊`) : renommer préserve toujours l'URL
+et tout ce qui entoure le lien dans le titre.
+
+Dans VSCode, l'icône ouvre : les URL absolues (`https://...`) dans le
+navigateur par défaut, et les chemins relatifs (`link.md`, `../notes/x.md`)
+comme fichier dans VSCode s'il existe (sinon avec l'application par défaut
+du système). En mode `serve`/HTML statique, l'icône ouvre l'URL dans un
+nouvel onglet du navigateur.
+
+### Notes
+
+Le texte libre écrit sous un titre ne crée pas de nœud (seuls les `#` font
+des nœuds), mais il n'est pas perdu : le nœud porte une icône 📝 et le texte
+s'affiche en infobulle au survol.
+
+### Profondeur illimitée
+
+Markdown standard s'arrête à `######` (niveau 6). Au-delà, continuez simplement
+avec plus de dièses (`####### Période`, `######## Détail`, ...) : c'est
+non standard mais géré — ces lignes deviennent des nœuds à part entière, et
+toutes les interactions (renommer, ajouter, supprimer, naviguer) fonctionnent.
+Les listes imbriquées (`- item`) sous un titre sont aussi affichées comme des nœuds.
+
+Changer `layout:` ou `direction:` dans le frontmatter met la vue à jour en direct
+(serve et VSCode). Dans `tree`, `map` et `radial`, l'état de pliage est conservé
+pendant l'édition live. `palette` s'applique à tous les modes, `expandLevel` aux
+modes `tree`, `map` et `radial`. Zoom et déplacement à la souris dans tous les modes.
+
+Les quatre dispositions sont rendues par du D3 maison ; d3 est la seule dépendance
+chargée depuis un CDN (jsDelivr) — la vue nécessite donc une connexion internet.
+`colorFreezeLevel`, `maxWidth` et `duration`, hérités d'une ancienne version qui
+délégait `tree` à la librairie markmap, sont désormais sans effet ; ils restent
+acceptés dans le frontmatter sans erreur, pour ne pas casser d'anciens fichiers
+qui les définissent.
+
+## Structure
+
+- `packages/core` : parsing markdown + frontmatter → données, rendu HTML. Zéro dépendance VSCode.
+- `packages/cli` : commandes `render` et `serve`.
+- `packages/vscode-extension` : aperçu live dans une webview.
+
+## Feuille de route
+
+- **v1 (actuelle)** : visualisation — CLI + aperçu VSCode live
+- **v2 (en cours)** : édition bidirectionnelle depuis la vue — renommage au
+  double-clic ✓, ajout/suppression de nœuds au clic droit ✓ ; à venir :
+  glisser-déposer, attributs de style par nœud (`<!-- {...} -->`),
+  export PNG/SVG, publication Marketplace
+
+## Licence
+
+[MIT](LICENSE)

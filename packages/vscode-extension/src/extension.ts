@@ -1,0 +1,182 @@
+import * as vscode from 'vscode';
+import { parse, renderHtml, nodeEdit, NodeEditType } from '@mindmark/core';
+
+const EDIT_TYPES: NodeEditType[] = ['rename', 'addChild', 'addSibling', 'delete'];
+
+const DEBOUNCE_MS = 300;
+
+export function activate(context: vscode.ExtensionContext) {
+  // Un panneau par document markdown
+  const panels = new Map<string, vscode.WebviewPanel>();
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand('mindmark.showPreview', () => {
+      const editor = vscode.window.activeTextEditor;
+      if (!editor || editor.document.languageId !== 'markdown') {
+        vscode.window.showInformationMessage('Ouvre un fichier markdown pour afficher sa mindmap.');
+        return;
+      }
+
+      const doc = editor.document;
+      const key = doc.uri.toString();
+
+      const existing = panels.get(key);
+      if (existing) {
+        existing.reveal(vscode.ViewColumn.Beside, true);
+        return;
+      }
+
+      const panel = vscode.window.createWebviewPanel(
+        'mindmapPreview',
+        `Mindmap : ${doc.fileName.split(/[\\/]/).pop()}`,
+        { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true },
+        { enableScripts: true, retainContextWhenHidden: true }
+      );
+      panels.set(key, panel);
+
+      // Rendu initial : page complete
+      const result = parse(doc.getText());
+      panel.webview.html = renderHtml(result, { webview: true });
+
+      // Rafraichissement live : on pousse seulement les donnees,
+      // la webview conserve zoom et etat de pliage
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const sub = vscode.workspace.onDidChangeTextDocument((e) => {
+        if (e.document.uri.toString() !== key) return;
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(() => {
+          try {
+            const r = parse(e.document.getText());
+            panel.webview.postMessage({
+              type: 'setData',
+              root: r.root,
+              jsonOptions: r.jsonOptions,
+              layout: r.layout,
+              lineOffset: r.lineOffset,
+            });
+          } catch {
+            // frontmatter YAML momentanement invalide pendant la frappe : on ignore
+          }
+        }, DEBOUNCE_MS);
+      });
+
+      // Messages venant de la vue : navigation, renommage, ouverture de lien
+      const msgSub = panel.webview.onDidReceiveMessage(async (msg) => {
+        if (!msg) return;
+
+        // Clic sur l'icône de lien d'un nœud -> window.open() est bloqué
+        // dans une webview, on ouvre nous-mêmes (navigateur pour une URL
+        // absolue, éditeur VSCode pour un fichier relatif au document)
+        if (msg.type === 'openLink' && typeof msg.href === 'string') {
+          if (/^[a-z][a-z0-9+.-]*:/i.test(msg.href)) {
+            try {
+              await vscode.env.openExternal(vscode.Uri.parse(msg.href));
+            } catch {
+              // URL malformée : on ignore silencieusement
+            }
+          } else {
+            const target = vscode.Uri.joinPath(doc.uri, '..', msg.href);
+            try {
+              const targetDoc = await vscode.workspace.openTextDocument(target);
+              await vscode.window.showTextDocument(targetDoc, { preview: false });
+            } catch {
+              // pas un fichier ouvrable par VSCode (image, dossier...) :
+              // on délègue à l'application par défaut du système
+              try {
+                await vscode.env.openExternal(target);
+              } catch {
+                // chemin introuvable : on ignore silencieusement
+              }
+            }
+          }
+          return;
+        }
+
+        if (typeof msg.line !== 'number') return;
+
+        // Ctrl/Cmd+clic sur un nœud -> curseur sur le titre
+        if (msg.type === 'reveal') {
+          const ed = vscode.window.visibleTextEditors.find(
+            (e) => e.document.uri.toString() === key
+          );
+          if (!ed) return;
+          const line = Math.max(0, Math.min(msg.line, ed.document.lineCount - 1));
+          const pos = new vscode.Position(line, 0);
+          ed.selection = new vscode.Selection(pos, pos);
+          ed.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenter);
+          return;
+        }
+
+        // Éditions venant de la vue : renommage (double-clic) et
+        // ajout/suppression de nœuds (menu contextuel)
+        if (EDIT_TYPES.includes(msg.type)) {
+          const document = await vscode.workspace.openTextDocument(doc.uri);
+          const lines = document.getText().split(/\r?\n/);
+          const edit = nodeEdit(lines, msg.type, msg.line, msg.text);
+          if (!edit) return;
+
+          const we = new vscode.WorkspaceEdit();
+          if (edit.start === edit.end) {
+            // insertion pure (addChild / addSibling)
+            if (edit.start >= document.lineCount) {
+              const eof = document.lineAt(document.lineCount - 1).range.end;
+              we.insert(doc.uri, eof, '\n' + edit.insert.join('\n'));
+            } else {
+              we.insert(doc.uri, new vscode.Position(edit.start, 0), edit.insert.join('\n') + '\n');
+            }
+          } else {
+            // remplacement (rename) ou suppression (delete)
+            const atEof = edit.end >= document.lineCount;
+            const endPos = atEof
+              ? document.lineAt(document.lineCount - 1).range.end
+              : new vscode.Position(edit.end, 0);
+            let text = edit.insert.length ? edit.insert.join('\n') + (atEof ? '' : '\n') : '';
+            let startPos = new vscode.Position(edit.start, 0);
+            if (!edit.insert.length && atEof && edit.start > 0) {
+              // suppression en fin de fichier : retire aussi le saut de ligne précédent
+              startPos = document.lineAt(edit.start - 1).range.end;
+            }
+            we.replace(doc.uri, new vscode.Range(startPos, endPos), text);
+          }
+          await vscode.workspace.applyEdit(we);
+
+          // après un ajout : sélectionne le texte du nouveau nœud, prêt à taper
+          if (msg.type === 'addChild' || msg.type === 'addSibling') {
+            const ed = vscode.window.visibleTextEditors.find(
+              (e) => e.document.uri.toString() === key
+            );
+            if (!ed) return;
+            const insLine = Math.min(edit.start, ed.document.lineCount - 1);
+            const lineText = ed.document.lineAt(insLine).text;
+            const from = new vscode.Position(insLine, lineText.indexOf(' ') + 1);
+            const to = new vscode.Position(insLine, lineText.length);
+            ed.selection = new vscode.Selection(from, to);
+            ed.revealRange(new vscode.Range(from, to), vscode.TextEditorRevealType.InCenter);
+          }
+        }
+      });
+
+      // Curseur dans l'éditeur -> surlignage du nœud correspondant
+      let selTimer: ReturnType<typeof setTimeout> | undefined;
+      const selSub = vscode.window.onDidChangeTextEditorSelection((e) => {
+        if (e.textEditor.document.uri.toString() !== key) return;
+        if (selTimer) clearTimeout(selTimer);
+        const line = e.selections[0].active.line;
+        selTimer = setTimeout(() => {
+          panel.webview.postMessage({ type: 'highlight', line });
+        }, 120);
+      });
+
+      panel.onDidDispose(() => {
+        sub.dispose();
+        msgSub.dispose();
+        selSub.dispose();
+        if (timer) clearTimeout(timer);
+        if (selTimer) clearTimeout(selTimer);
+        panels.delete(key);
+      });
+    })
+  );
+}
+
+export function deactivate() {}
