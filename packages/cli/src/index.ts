@@ -52,7 +52,7 @@ program
             const content = readFileSync(src, 'utf8');
             const eol = content.includes('\r\n') ? '\r\n' : '\n';
             const lines = content.split(/\r?\n/);
-            const edit = nodeEdit(lines, msg.type, msg.line, msg.text);
+            const edit = nodeEdit(lines, msg.type, msg.line, msg.text, msg.target);
             if (edit == null) {
               res.writeHead(422).end(); // action invalide à cet endroit
               return;

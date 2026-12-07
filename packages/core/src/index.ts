@@ -180,7 +180,17 @@ export interface LineEdit {
   insert: string[];
 }
 
-export type NodeEditType = 'rename' | 'addChild' | 'addSibling' | 'delete';
+export type NodeEditType = 'rename' | 'addChild' | 'addSibling' | 'delete' | 'move';
+
+/** Où déposer un nœud déplacé, relativement au nœud cible */
+export type MovePosition = 'child' | 'before' | 'after';
+
+export interface MoveTarget {
+  /** Ligne (0-based, fichier complet) du titre du nœud cible */
+  line: number;
+  /** child : dernier enfant de la cible ; before/after : frère de la cible */
+  position: MovePosition;
+}
 
 const NEW_NODE_TEXT = 'Nouveau nœud';
 
@@ -191,16 +201,23 @@ const NEW_NODE_TEXT = 'Nouveau nœud';
  * - addChild : insère un titre de niveau +1 en fin de section (dernier enfant)
  * - addSibling : insère un titre de même niveau après la section
  * - delete : supprime la section entière (titre, corps et sous-sections)
+ * - move : déplace la section entière vers `move` (voir moveSection)
  * Retourne null si l'action est invalide à cet endroit (pas un titre,
- * enfant sous un h6, frère ou suppression de la racine...).
+ * frère ou suppression de la racine...).
  */
 export function nodeEdit(
   lines: string[],
   type: NodeEditType,
   line: number,
-  text?: string
+  text?: string,
+  move?: MoveTarget
 ): LineEdit | null {
   if (line < 0 || line >= lines.length) return null;
+
+  if (type === 'move') {
+    if (!move || typeof move.line !== 'number') return null;
+    return moveSection(lines, line, move.line, move.position);
+  }
 
   if (type === 'rename') {
     if (typeof text !== 'string') return null;
@@ -215,8 +232,7 @@ export function nodeEdit(
   const end = sectionEnd(depths, line, depth);
 
   // les insertions se font avant les lignes vides qui ferment la section
-  let ins = end;
-  while (ins > line + 1 && lines[ins - 1].trim() === '') ins--;
+  const ins = insertionPoint(lines, line, end);
 
   switch (type) {
     case 'addChild':
@@ -252,6 +268,85 @@ function headingDepths(lines: string[]): number[] {
     const h = /^(#+)\s/.exec(raw);
     return h ? h[1].length : 0;
   });
+}
+
+/** Point d'insertion en fin de section : avant les lignes vides qui la ferment */
+function insertionPoint(lines: string[], line: number, end: number): number {
+  let ins = end;
+  while (ins > line + 1 && lines[ins - 1].trim() === '') ins--;
+  return ins;
+}
+
+/**
+ * Déplace la section (titre, corps, sous-sections) dont le titre est à
+ * `line` : dernier enfant de la cible (`child`), ou frère juste avant /
+ * juste après elle (`before` / `after`). Les niveaux de titre de toute la
+ * branche sont décalés pour suivre la nouvelle profondeur.
+ *
+ * Le résultat est une seule LineEdit couvrant la zone entre l'ancienne et
+ * la nouvelle position. Retourne null si le déplacement est invalide
+ * (racine déplacée, frère de la racine, dépôt dans sa propre branche) ou
+ * sans effet.
+ */
+export function moveSection(
+  lines: string[],
+  line: number,
+  target: number,
+  position: MovePosition
+): LineEdit | null {
+  if (target < 0 || target >= lines.length) return null;
+  if (position !== 'child' && position !== 'before' && position !== 'after') return null;
+  const depths = headingDepths(lines);
+  const ds = depths[line];
+  const dt = depths[target];
+  if (!ds || !dt || ds <= 1) return null; // la racine ne se déplace pas
+  if (position !== 'child' && dt <= 1) return null; // pas de frère pour la racine
+
+  const srcEnd = sectionEnd(depths, line, ds);
+  if (target >= line && target < srcEnd) return null; // dans sa propre branche
+
+  const targetEnd = sectionEnd(depths, target, dt);
+  let ins: number;
+  let newDepth: number;
+  if (position === 'child') {
+    ins = insertionPoint(lines, target, targetEnd);
+    newDepth = dt + 1;
+  } else if (position === 'before') {
+    ins = target;
+    newDepth = dt;
+  } else {
+    ins = insertionPoint(lines, target, targetEnd);
+    newDepth = dt;
+  }
+
+  // la branche, sans ses lignes vides finales, niveaux de titre décalés
+  let blockEnd = srcEnd;
+  while (blockEnd > line + 1 && lines[blockEnd - 1].trim() === '') blockEnd--;
+  const delta = newDepth - ds;
+  const block = lines.slice(line, blockEnd).map((l, i) => {
+    const d = depths[line + i];
+    return d ? '#'.repeat(d + delta) + l.slice(d) : l;
+  });
+  // ligne vide de séparation conservée si la branche en avait une
+  if (blockEnd < srcEnd) block.push('');
+
+  // `ins` est forcément hors de la branche (avant `line` ou après srcEnd,
+  // une cible en dehors ne peut pas s'insérer au milieu de la branche)
+  let start: number;
+  let end: number;
+  let insert: string[];
+  if (ins <= line) {
+    start = ins;
+    end = srcEnd;
+    insert = [...block, ...lines.slice(ins, line)];
+  } else {
+    start = line;
+    end = ins;
+    insert = [...lines.slice(srcEnd, ins), ...block];
+  }
+  const unchanged =
+    insert.length === end - start && insert.every((l, i) => l === lines[start + i]);
+  return unchanged ? null : { start, end, insert };
 }
 
 /** Première ligne après la section commençant à `line` (titre de niveau depth) */
@@ -299,6 +394,14 @@ ${csp}
   #mindmap { width: 100vw; height: 100vh; display: block; user-select: none; }
   /* nœud correspondant à la position du curseur dans l'éditeur */
   .mm-active > rect, .mm-active > circle { stroke: #ff9800; stroke-width: 3px; }
+  /* glisser-déposer : nœud déplacé, cible, étiquette qui suit la souris */
+  .mm-dragging { opacity: 0.4; }
+  .mm-drop-target > rect { stroke: #ff9800; stroke-width: 3px; stroke-dasharray: 5 3; }
+  .mm-drag-ghost {
+    position: fixed; z-index: 30; pointer-events: none; white-space: nowrap;
+    font: 12px sans-serif; padding: 4px 8px; border-radius: 6px;
+    background: #24292e; color: #fff; opacity: 0.9;
+  }
   /* menu contextuel d'actions sur un nœud */
   .mm-menu {
     position: fixed; z-index: 20; display: flex; flex-direction: column;
@@ -367,6 +470,10 @@ ${RENDERERS_JS}
     // clic droit -> ajouter un enfant/frère, supprimer la branche
     window.mindmapNavigation.attachActions('#mindmap', (action, line) => {
       sendEdit({ type: action, line: line + lineOffset });
+    });
+    // glisser-déposer -> déplacement de la branche
+    window.mindmapNavigation.attachMoving('#mindmap', (line, target, position) => {
+      sendEdit({ type: 'move', line: line + lineOffset, target: { line: target + lineOffset, position } });
     });
   }
 

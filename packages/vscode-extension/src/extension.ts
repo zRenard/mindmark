@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { parse, renderHtml, nodeEdit, NodeEditType } from '@mindmark/core';
 
-const EDIT_TYPES: NodeEditType[] = ['rename', 'addChild', 'addSibling', 'delete'];
+const EDIT_TYPES: NodeEditType[] = ['rename', 'addChild', 'addSibling', 'delete', 'move'];
 
 const DEBOUNCE_MS = 300;
 
@@ -108,11 +108,11 @@ export function activate(context: vscode.ExtensionContext) {
         }
 
         // Éditions venant de la vue : renommage (double-clic) et
-        // ajout/suppression de nœuds (menu contextuel)
+        // ajout/suppression (menu contextuel), déplacement (glisser-déposer)
         if (EDIT_TYPES.includes(msg.type)) {
           const document = await vscode.workspace.openTextDocument(doc.uri);
           const lines = document.getText().split(/\r?\n/);
-          const edit = nodeEdit(lines, msg.type, msg.line, msg.text);
+          const edit = nodeEdit(lines, msg.type, msg.line, msg.text, msg.target);
           if (!edit) return;
 
           const we = new vscode.WorkspaceEdit();
@@ -125,7 +125,7 @@ export function activate(context: vscode.ExtensionContext) {
               we.insert(doc.uri, new vscode.Position(edit.start, 0), edit.insert.join('\n') + '\n');
             }
           } else {
-            // remplacement (rename) ou suppression (delete)
+            // remplacement (rename, move) ou suppression (delete)
             const atEof = edit.end >= document.lineCount;
             const endPos = atEof
               ? document.lineAt(document.lineCount - 1).range.end

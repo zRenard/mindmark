@@ -228,6 +228,39 @@ test('fishbone : tête, arêtes, causes, sous-détails, palette', () => {
   assert.equal(svg.childNodes.length, 0, 'svg vidé après destroy');
 });
 
+test('fishbone : navigation, renommage, menu et glisser-déposer disponibles', () => {
+  const { window, svg } = makeDom();
+  const fb = window.createMindmapRenderer('fishbone', '#mindmap');
+  fb.setData(result.root, result.jsonOptions);
+  const fileLines = fishboneSrc.split('\n');
+  const fileLine = (l) => fileLines[l + result.lineOffset];
+  const textOf = (label) => [...svg.querySelectorAll('text')].find((n) => n.textContent === label);
+
+  const events = [];
+  window.mindmapNavigation.attach('#mindmap', (line) => events.push(['reveal', fileLine(line)]));
+  window.mindmapNavigation.attachActions('#mindmap', (a, line) => events.push([a, fileLine(line)]));
+  window.mindmapNavigation.attachMoving('#mindmap', (line, t, p) => events.push(['move', fileLine(line), fileLine(t), p]));
+
+  textOf('Pluie').dispatchEvent(new window.MouseEvent('click', { bubbles: true, ctrlKey: true }));
+  textOf('Météo').dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true }));
+  window.document.querySelector('.mm-menu button').click();
+  const mouse = (type, label, x) =>
+    textOf(label).dispatchEvent(new window.MouseEvent(type, { bubbles: true, view: window, button: 0, clientX: x, clientY: x }));
+  mouse('mousedown', 'Météo', 300);
+  mouse('mousemove', 'Physique', 0);
+  mouse('mouseup', 'Physique', 0);
+
+  assert.deepEqual(events, [
+    ['reveal', '#### Pluie'],
+    ['addChild', '### Météo'],
+    ['move', '### Météo', '## Physique', 'child'],
+  ]);
+
+  window.mindmapNavigation.highlight('#mindmap', fileLines.indexOf('## Social') - result.lineOffset);
+  assert.ok(svg.querySelector('.mm-active').textContent.includes('Social'), 'surlignage en fishbone');
+  fb.destroy();
+});
+
 test('radial : rendu, pliage au clic, persistance, expandLevel', () => {
   const { window, svg } = makeDom();
   const rad = window.createMindmapRenderer('radial', '#mindmap');
@@ -633,6 +666,108 @@ test('nodeEdit : les # dans un bloc de code ne sont pas des titres', () => {
   assert.equal(nodeEdit(lines, 'addChild', 7), null, 'faux titre dans ~~~ ignoré');
 });
 
+const applyEdit = (lines, e) => [...lines.slice(0, e.start), ...e.insert, ...lines.slice(e.end)];
+
+test('nodeEdit move : déplace une branche et réajuste ses niveaux', () => {
+  const lines = [
+    '# R', '',
+    '## A', 'Note A', '```', '# pas un titre', '```', '### A1', '',
+    '## B', '### B1', '',
+    '## C', '',
+  ];
+  const at = (s) => lines.indexOf(s);
+  const move = (src, target, position) => nodeEdit(lines, 'move', at(src), undefined, { line: at(target), position });
+
+  // A devient dernier enfant de B : niveaux +1, note et bloc de code intacts
+  assert.deepEqual(applyEdit(lines, move('## A', '## B', 'child')), [
+    '# R', '',
+    '## B', '### B1',
+    '### A', 'Note A', '```', '# pas un titre', '```', '#### A1', '',
+    '',
+    '## C', '',
+  ]);
+
+  // C remonte avant A (vers le haut du fichier)
+  assert.deepEqual(applyEdit(lines, move('## C', '## A', 'before')), [
+    '# R', '',
+    '## C', '',
+    '## A', 'Note A', '```', '# pas un titre', '```', '### A1', '',
+    '## B', '### B1', '',
+  ]);
+
+  // A1 promu frère de B (niveau -1), placé après la section B
+  const promoted = applyEdit(lines, move('### A1', '## B', 'after'));
+  assert.deepEqual(promoted.slice(promoted.indexOf('## B')), ['## B', '### B1', '## A1', '', '', '## C', '']);
+  assert.ok(!promoted.includes('### A1'));
+
+  // garde-fous
+  assert.equal(move('## A', '### A1', 'child'), null, 'pas de dépôt dans sa propre branche');
+  assert.equal(move('## A', '## A', 'after'), null, 'pas de dépôt sur soi-même');
+  assert.equal(move('# R', '## B', 'child'), null, 'la racine ne se déplace pas');
+  assert.equal(move('## A', '# R', 'before'), null, 'pas de frère pour la racine');
+  assert.equal(move('## B', '## C', 'before'), null, 'déjà à cette place : aucune édition');
+  assert.equal(nodeEdit(lines, 'move', at('## A')), null, 'cible manquante');
+  assert.equal(move('## A', '## B', 'ailleurs'), null, 'position inconnue');
+  assert.ok(move('## A', '# R', 'child'), 'mais devenir enfant de la racine est permis');
+});
+
+test('glisser-déposer : position selon la zone, clic suivant neutralisé', () => {
+  const { window, svg } = makeDom();
+  const map = window.createMindmapRenderer('map', '#mindmap');
+  map.setData(result.root, result.jsonOptions);
+  // boîte de 100x40 à l'origine pour chaque nœud (jsdom ne calcule pas de layout)
+  window.Element.prototype.getBoundingClientRect = () => ({ left: 0, top: 0, width: 100, height: 40 });
+
+  const moves = [];
+  window.mindmapNavigation.attachMoving('#mindmap', (line, target, position) => moves.push({ line, target, position }));
+  const textOf = (label) => [...svg.querySelectorAll('text')].find((n) => n.textContent === label);
+  const mouse = (type, el, x, y) =>
+    el.dispatchEvent(new window.MouseEvent(type, { bubbles: true, view: window, button: 0, clientX: x, clientY: y }));
+  const drag = (from, to, y) => {
+    mouse('mousedown', textOf(from), 300, 300); // loin de la cible : seuil franchi
+    mouse('mousemove', textOf(to), 50, y);
+    assert.ok(window.document.querySelector('.mm-drag-ghost'), 'étiquette affichée pendant le glisser');
+    mouse('mouseup', textOf(to), 50, y);
+    assert.equal(window.document.querySelector('.mm-drag-ghost'), null, 'étiquette retirée');
+  };
+  const fileLines = fishboneSrc.split('\n');
+  const fileLine = (l) => fileLines[l + result.lineOffset];
+
+  drag('Météo', 'Physique', 20); // centre de la boîte
+  assert.equal(moves[0].position, 'child');
+  assert.equal(fileLine(moves[0].line), '### Météo');
+  assert.equal(fileLine(moves[0].target), '## Physique');
+
+  drag('Social', 'Motivation', 2); // haut de la boîte
+  assert.equal(moves[1].position, 'before');
+  drag('Social', 'Motivation', 38); // bas de la boîte
+  assert.equal(moves[2].position, 'after');
+
+  // dépôt dans sa propre branche : rien n'est émis
+  drag('Environnement', 'Météo', 20);
+  assert.equal(moves.length, 3, 'pas de dépôt sur un descendant');
+
+  // le clic qui suit le glisser ne replie pas la cible
+  drag('Social', 'Environnement', 20);
+  textOf('Environnement').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  assert.ok(textsOf(svg).includes('Météo'), 'pas de pliage après un dépôt');
+
+  // simple clic (sans mouvement) : aucun déplacement, le pliage fonctionne
+  const before = moves.length;
+  mouse('mousedown', textOf('Environnement'), 50, 20);
+  mouse('mouseup', textOf('Environnement'), 50, 20);
+  textOf('Environnement').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  assert.equal(moves.length, before);
+  assert.ok(!textsOf(svg).includes('Météo'), 'clic simple = pliage');
+
+  // la racine ne se glisse pas
+  mouse('mousedown', textOf('Séances manquées'), 300, 300);
+  mouse('mousemove', textOf('Physique'), 50, 20);
+  assert.equal(window.document.querySelector('.mm-drag-ghost'), null, 'racine non déplaçable');
+  mouse('mouseup', textOf('Physique'), 50, 20);
+  map.destroy();
+});
+
 test('édition : clic droit ouvre le menu, actions émises', () => {
   const { window, svg } = makeDom();
   const map = window.createMindmapRenderer('map', '#mindmap');
@@ -775,8 +910,18 @@ test('serve : POST /edit renomme dans le fichier et notifie via SSE', async () =
     assert.ok(!after.includes('## Environnement') && !after.includes('#### Pluie'), 'section supprimée');
     assert.ok(after.includes('## Physique'), 'section suivante intacte');
 
-    // suppression de la racine refusée
+    // move : Social remonte avant Discipline (ex-Motivation, renommée plus haut)
     cur = after.split(/\r?\n/);
+    const moveRes = await post({
+      type: 'move',
+      line: cur.indexOf('## Social'),
+      target: { line: cur.indexOf('## Discipline'), position: 'before' },
+    });
+    assert.equal(moveRes.status, 204);
+    cur = readFileSync(file, 'utf8').split(/\r?\n/);
+    assert.ok(cur.indexOf('## Social') < cur.indexOf('## Discipline'), 'branche déplacée');
+
+    // suppression de la racine refusée
     const delRoot = await post({ type: 'delete', line: cur.indexOf('# Séances manquées') });
     assert.equal(delRoot.status, 422);
   } finally {

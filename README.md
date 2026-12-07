@@ -55,6 +55,20 @@ Navigation et édition entre l'éditeur et la vue :
   La racine est protégée : on ne peut ni la supprimer ni lui donner un frère.
   Après un ajout dans VSCode, le texte du nouveau nœud est sélectionné dans
   l'éditeur, prêt à être tapé.
+- **glisser-déposer un nœud sur un autre → déplacement de la branche** (titre,
+  corps et sous-sections ; les niveaux `#` sont réajustés). L'endroit du dépôt
+  sur la boîte cible décide de la position, indiquée par l'étiquette qui suit
+  la souris :
+  - au centre → dernier enfant de la cible
+  - premier quart → frère placé avant la cible
+  - dernier quart → frère placé après la cible
+
+  Les quarts se lisent dans le sens où les frères sont alignés : de haut en
+  bas, sauf en `tree` avec `direction: up | down` (de gauche à droite).
+  `Échap` annule. La racine ne se déplace pas, et une branche ne peut pas
+  être déposée dans ses propres descendants.
+
+Toutes ces interactions fonctionnent dans les quatre dispositions.
 
 L'édition fonctionne aussi dans le navigateur en mode `serve` (le fichier est
 réécrit) ; seul le HTML statique de `render` n'est pas éditable.
@@ -147,8 +161,8 @@ qui les définissent.
 
 - **v1 (actuelle)** : visualisation — CLI + aperçu VSCode live
 - **v2 (en cours)** : édition bidirectionnelle depuis la vue — renommage au
-  double-clic ✓, ajout/suppression de nœuds au clic droit ✓ ; à venir :
-  glisser-déposer, attributs de style par nœud (`<!-- {...} -->`),
+  double-clic ✓, ajout/suppression de nœuds au clic droit ✓, déplacement par
+  glisser-déposer ✓ ; à venir : attributs de style par nœud (`<!-- {...} -->`),
   export PNG/SVG, publication Marketplace
 
 ## Licence

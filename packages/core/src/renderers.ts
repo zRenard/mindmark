@@ -107,6 +107,7 @@ export const RENDERERS_JS: string = String.raw`
   function destroyer(svg) {
     return function () {
       svg.on('.zoom', null);
+      svg.attr('data-sibling-axis', null);
       svg.selectAll('*').remove();
     };
   }
@@ -166,6 +167,8 @@ export const RENDERERS_JS: string = String.raw`
       var direction = (last.jsonOptions && last.jsonOptions.direction) || 'right';
       var horizontal = direction === 'right' || direction === 'left';
       var palette = paletteFrom(last.jsonOptions);
+      // axe le long duquel les frères sont alignés (glisser-déposer)
+      svg.attr('data-sibling-axis', horizontal ? 'y' : 'x');
 
       var h = d3.hierarchy(last.root, function (d) { return d.children; });
       var all = h.descendants();
@@ -742,8 +745,10 @@ export const RENDERERS_JS: string = String.raw`
                 (linkOf(leaf) ? ' ' + LINK_ICON : ''),
               notes: noteOf(leaf),
               link: linkOf(leaf),
+              node: leaf,
               subs: (leaf.children || []).map(function (s) {
                 return {
+                  node: s,
                   label: stripHtml(s.content) + (noteOf(s) ? ' ' + NOTE_ICON : '') +
                     (linkOf(s) ? ' ' + LINK_ICON : ''),
                   link: linkOf(s),
@@ -761,6 +766,7 @@ export const RENDERERS_JS: string = String.raw`
             acc += lf.subs.length * SUB_DY;
           });
           return {
+            node: cat,
             label: stripHtml(cat.content) + (noteOf(cat) ? ' ' + NOTE_ICON : '') +
               (linkOf(cat) ? ' ' + LINK_ICON : ''),
             notes: noteOf(cat),
@@ -805,11 +811,14 @@ export const RENDERERS_JS: string = String.raw`
         // tête : le sujet, en boîte colorée comme la racine des autres layouts
         var rootW = textWidth(titleDisplay, FONT_ROOT) + 2 * PAD_X;
         var rootH = boxHForDepth(0);
-        g.append('rect')
+        // chaque nœud (boîte + texte) dans un <g> portant son nœud markmap :
+        // navigation, renommage, menu et glisser-déposer le retrouvent
+        var rootG = g.append('g').datum(root);
+        rootG.append('rect')
           .attr('x', headX + 10).attr('y', -rootH / 2)
           .attr('width', rootW).attr('height', rootH).attr('rx', 10)
           .attr('fill', ROOT_FILL);
-        var titleText = g.append('text')
+        var titleText = rootG.append('text')
           .attr('x', headX + 10 + rootW / 2).attr('y', 0)
           .attr('dy', '0.33em').attr('text-anchor', 'middle')
           .attr('font-family', 'sans-serif').attr('font-size', 15).attr('font-weight', 600)
@@ -840,11 +849,12 @@ export const RENDERERS_JS: string = String.raw`
           var catW = Math.ceil(textWidth(c.label, FONT_CAT)) + 2 * PAD_X;
           var catH = boxHForDepth(1);
           var catCy = tipY + s * 16;
-          cg.append('rect')
+          var catG = cg.append('g').datum(c.node);
+          catG.append('rect')
             .attr('x', tipX - catW / 2).attr('y', catCy - catH / 2)
             .attr('width', catW).attr('height', catH).attr('rx', 8)
             .attr('fill', c.color);
-          var catText = cg.append('text')
+          var catText = catG.append('text')
             .attr('x', tipX).attr('y', catCy)
             .attr('dy', '0.33em').attr('text-anchor', 'middle')
             .attr('font-family', 'sans-serif').attr('font-size', 13).attr('font-weight', 600)
@@ -869,11 +879,12 @@ export const RENDERERS_JS: string = String.raw`
               .attr('x2', lineEnd).attr('y2', by)
               .attr('stroke', c.color).attr('stroke-width', 1.3).attr('stroke-opacity', 0.85);
 
-            cg.append('rect')
+            var leafG = cg.append('g').datum(lf.node);
+            leafG.append('rect')
               .attr('x', boxLeft).attr('y', by - leafH / 2)
               .attr('width', leafW).attr('height', leafH).attr('rx', 6)
               .attr('fill', c.color);
-            var leafText = cg.append('text')
+            var leafText = leafG.append('text')
               .attr('x', boxLeft + leafW / 2).attr('y', by)
               .attr('dy', '0.33em').attr('text-anchor', 'middle')
               .attr('font-family', 'sans-serif').attr('font-size', 12)
@@ -890,11 +901,12 @@ export const RENDERERS_JS: string = String.raw`
               var subW = Math.ceil(textWidth(sub.label, FONT_SUB)) + 2 * PAD_X;
               var subCy = by + s * (20 + j * SUB_DY);
               var subLeft = lineEnd - subW;
-              cg.append('rect')
+              var subG = cg.append('g').datum(sub.node);
+              subG.append('rect')
                 .attr('x', subLeft).attr('y', subCy - SUB_H / 2)
                 .attr('width', subW).attr('height', SUB_H).attr('rx', 5)
                 .attr('fill', c.color).attr('fill-opacity', 0.6);
-              var subText = cg.append('text')
+              var subText = subG.append('text')
                 .attr('x', subLeft + subW / 2).attr('y', subCy)
                 .attr('dy', '0.32em').attr('text-anchor', 'middle')
                 .attr('font-family', 'sans-serif').attr('font-size', 11)
@@ -1061,6 +1073,116 @@ export const RENDERERS_JS: string = String.raw`
         setTimeout(function () {
           document.addEventListener('click', closeMenu, { once: true });
         }, 0);
+      }, true);
+    },
+
+    // Glisser-déposer d'un nœud sur un autre -> onMove(ligne du nœud,
+    // ligne de la cible, position). Position selon l'endroit du dépôt sur
+    // la boîte cible, le long de l'axe où les frères sont alignés
+    // (data-sibling-axis du svg, posé par le renderer ; vertical par défaut) :
+    // premier quart -> 'before', dernier quart -> 'after', sinon 'child'.
+    // La racine ne se déplace pas et n'accepte que des enfants.
+    attachMoving: function (selector, onMove) {
+      var svgEl = document.querySelector(selector);
+      var THRESHOLD = 5; // px avant qu'un appui devienne un glisser
+
+      function rawOf(datum) { return datum.payload ? datum : datum.data; }
+      function isRootNode(n) { return !!(n.payload && n.payload.tag === 'h1'); }
+      function contains(n, other) {
+        if (n === other) return true;
+        return (n.children || []).some(function (c) { return contains(c, other); });
+      }
+      function boxOf(el) {
+        var g = el.closest ? el.closest('g') : null;
+        var shape = g && g.querySelector('rect');
+        return (shape || g || el).getBoundingClientRect();
+      }
+      var HINTS = { child: 'enfant de', before: 'avant', after: 'après' };
+
+      svgEl.addEventListener('mousedown', function (e) {
+        if (e.button !== 0 || e.ctrlKey || e.metaKey) return;
+        var src = findNode(e.target);
+        if (!src) return;
+        var srcNode = rawOf(src.datum);
+        if (isRootNode(srcNode)) return;
+        // pas de déplacement de la vue (d3-zoom) en partant d'un nœud
+        e.stopPropagation();
+
+        var x0 = e.clientX, y0 = e.clientY;
+        var dragging = false, ghost = null, drop = null;
+        var srcG = src.el.closest ? src.el.closest('g') : src.el;
+
+        function clearDrop() {
+          if (drop && drop.g) drop.g.classList.remove('mm-drop-target');
+          drop = null;
+        }
+        function onMoveEvt(me) {
+          if (!dragging) {
+            if (Math.abs(me.clientX - x0) + Math.abs(me.clientY - y0) < THRESHOLD) return;
+            dragging = true;
+            if (srcG) srcG.classList.add('mm-dragging');
+            ghost = document.createElement('div');
+            ghost.className = 'mm-drag-ghost';
+            document.body.appendChild(ghost);
+          }
+          ghost.style.left = me.clientX + 12 + 'px';
+          ghost.style.top = me.clientY + 12 + 'px';
+
+          clearDrop();
+          var hit = findNode(me.target);
+          var label = labelOf(src.datum);
+          if (hit) {
+            var tNode = rawOf(hit.datum);
+            if (!contains(srcNode, tNode)) {
+              var position = 'child';
+              if (!isRootNode(tNode)) {
+                var r = boxOf(hit.el);
+                var axisX = svgEl.getAttribute('data-sibling-axis') === 'x';
+                var size = axisX ? r.width : r.height;
+                if (size > 0) {
+                  var frac = axisX ? (me.clientX - r.left) / size : (me.clientY - r.top) / size;
+                  if (frac < 0.25) position = 'before';
+                  else if (frac > 0.75) position = 'after';
+                }
+              }
+              var tg = hit.el.closest ? hit.el.closest('g') : hit.el;
+              if (tg) tg.classList.add('mm-drop-target');
+              drop = { line: hit.lines[0], position: position, g: tg };
+              ghost.textContent = label + '  →  ' + HINTS[position] + ' « ' + labelOf(hit.datum) + ' »';
+              return;
+            }
+          }
+          ghost.textContent = label;
+        }
+        function cleanup() {
+          document.removeEventListener('mousemove', onMoveEvt, true);
+          document.removeEventListener('mouseup', onUp, true);
+          document.removeEventListener('keydown', onKey, true);
+          clearDrop();
+          if (ghost) ghost.remove();
+          if (srcG) srcG.classList.remove('mm-dragging');
+        }
+        function onUp() {
+          var target = drop;
+          cleanup();
+          if (!dragging) return; // simple clic : pliage, double-clic...
+          // le clic qui suit un glisser ne doit pas plier/déplier un nœud
+          // (retiré au tick suivant si aucun clic ne vient, ex. relâché
+          // hors de la vue, pour ne pas avaler un clic ultérieur)
+          var swallow = function (ce) {
+            ce.stopPropagation();
+            ce.preventDefault();
+          };
+          svgEl.addEventListener('click', swallow, { capture: true, once: true });
+          setTimeout(function () { svgEl.removeEventListener('click', swallow, true); }, 0);
+          if (target) onMove(src.lines[0], target.line, target.position);
+        }
+        function onKey(ke) {
+          if (ke.key === 'Escape') { dragging = false; cleanup(); }
+        }
+        document.addEventListener('mousemove', onMoveEvt, true);
+        document.addEventListener('mouseup', onUp, true);
+        document.addEventListener('keydown', onKey, true);
       }, true);
     },
 
