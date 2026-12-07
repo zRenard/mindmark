@@ -817,6 +817,33 @@ test('glisser-déposer : position selon la zone, clic suivant neutralisé', () =
   map.destroy();
 });
 
+test('parse : les listes ne sont jamais perdues (limites de markmap corrigées)', () => {
+  const tree = (src) => {
+    const out = [];
+    (function walk(n, d) {
+      out.push('  '.repeat(d) + n.content);
+      (n.children || []).forEach((c) => walk(c, d + 1));
+    })(parse(src).root, 0);
+    return out;
+  };
+  // liste suivie d'un sous-titre (markmap la supprimait)
+  assert.deepEqual(tree('# R\n## B\n- x\n  - y\n### C\n- z'), ['R', '  B', '    x', '      y', '    C', '      z']);
+  // liste directement sous la racine, puis un titre
+  assert.deepEqual(tree('# R\n- a\n- b\n## C'), ['R', '  a', '  b', '  C']);
+  // liste suivie d'un tableau et d'une citation : ceux-ci deviennent des notes
+  const r = parse('# R\n## B\n1. un\n2. deux\n\n| t |\n|---|\n| 1 |\n\n> cit\n');
+  const b = r.root.children[0];
+  assert.deepEqual(b.children.map((c) => c.content), ['un', 'deux']);
+  assert.ok(b.payload.notes.includes('> cit') && b.payload.notes.includes('| t |'), 'tableau et citation en note');
+  // plusieurs titres de premier niveau : racine vide qui les regroupe
+  assert.deepEqual(tree('# A\n# B'), ['', '  A', '  B']);
+  // lignes source des items (navigation, édition)
+  const lines = '# R\n## B\n- x\n### C'.split('\n');
+  const x = parse(lines.join('\n')).root.children[0].children[0];
+  assert.equal(lines[Number(x.payload.lines.split(',')[0])], '- x');
+  assert.equal(x.payload.tag, 'li');
+});
+
 test('parse : transformer allégé (cases à cocher et formules en texte brut)', () => {
   const r = parse(['# R', '## Tâches', '- [ ] à faire', '- [x] fait', '## Aire $\\pi r^2$', '```js', 'x', '```'].join('\n'));
   const flat = [];

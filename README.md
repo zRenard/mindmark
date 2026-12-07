@@ -169,11 +169,18 @@ propose des pastilles de couleur (et `×` pour revenir à la couleur par défaut
 et « Replier à l'ouverture » : le commentaire est écrit dans le markdown. Le
 renommage le préserve. Un attribut inconnu ou une valeur invalide est ignoré.
 
-### Notes
+### Nœuds et notes
 
-Le texte libre écrit sous un titre ne crée pas de nœud (seuls les `#` font
-des nœuds), mais il n'est pas perdu : le nœud porte une icône 📝 et le texte
+Deviennent des nœuds : les titres (`#`…), les items de liste (imbriqués
+compris, contenu = premier paragraphe de l'item ; cases `[ ]`/`[x]` gardées
+en texte) et les blocs de code.
+
+Le reste du texte sous un titre (paragraphes, tableaux, citations) ne crée
+pas de nœud, mais il n'est pas perdu : le nœud porte une icône 📝 et le texte
 s'affiche en infobulle au survol.
+
+Avec un seul titre `#`, il est la racine de la carte ; avec plusieurs, une
+racine vide les regroupe.
 
 ### Profondeur illimitée
 
@@ -181,7 +188,6 @@ Markdown standard s'arrête à `######` (niveau 6). Au-delà, continuez simpleme
 avec plus de dièses (`####### Période`, `######## Détail`, ...) : c'est
 non standard mais géré — ces lignes deviennent des nœuds à part entière, et
 toutes les interactions (renommer, ajouter, supprimer, naviguer) fonctionnent.
-Les listes imbriquées (`- item`) sous un titre sont aussi affichées comme des nœuds.
 
 Changer `layout:` ou `direction:` dans le frontmatter met la vue à jour en direct
 (serve et VSCode). Dans `tree`, `map` et `radial`, l'état de pliage est conservé

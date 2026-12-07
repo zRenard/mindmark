@@ -1,5 +1,6 @@
-import { Transformer } from 'markmap-lib/no-plugins';
-import type { ITransformPlugin } from 'markmap-lib/no-plugins';
+import { buildTree, MindmapNode } from './tree';
+
+export type { MindmapNode };
 import matter from 'gray-matter';
 import { RENDERERS_JS } from './renderers';
 import { D3_JS } from './d3.generated';
@@ -29,8 +30,8 @@ export interface DesignOptions {
 }
 
 export interface ParseResult {
-  /** Arbre de nœuds au format markmap */
-  root: unknown;
+  /** Arbre de nœuds (voir buildTree) */
+  root: MindmapNode;
   /** Options JSON consommées par deriveOptions() côté navigateur */
   jsonOptions: Record<string, unknown>;
   /** Titre déduit (frontmatter `title` ou premier titre du document) */
@@ -46,51 +47,17 @@ export interface ParseResult {
   lineOffset: number;
 }
 
-/**
- * Équivalent du plugin sourceLines de markmap : marque chaque bloc
- * markdown-it de ses lignes source (data-lines), dont markmap tire
- * payload.lines et payload.tag. Réécrit ici pour utiliser l'entrée
- * `no-plugins` de markmap-lib : ses plugins par défaut embarquent
- * highlight.js et KaTeX (~1,3 Mo), inutiles puisque la vue n'affiche que
- * le texte des nœuds. Le frontmatter est retiré avant la transformation :
- * pas de décalage à appliquer ici (voir ParseResult.lineOffset).
- */
-const pluginSourceLines: ITransformPlugin = {
-  name: 'sourceLines',
-  transform(hooks) {
-    hooks.parser.tap((md: any) => {
-      const renderAttrs = md.renderer.renderAttrs.bind(md.renderer);
-      md.renderer.renderAttrs = (token: any) => {
-        if (token.block && token.map) token.attrSet('data-lines', token.map.join(','));
-        return renderAttrs(token);
-      };
-      const fence = md.renderer.rules.fence;
-      if (fence) {
-        md.renderer.rules.fence = (tokens: any[], idx: number, ...rest: any[]) => {
-          const html: string = fence(tokens, idx, ...rest);
-          const map = tokens[idx].map;
-          return html.startsWith('<pre>') && map
-            ? '<pre data-lines="' + map.join(',') + '"' + html.slice(4)
-            : html;
-        };
-      }
-    });
-    return {};
-  },
-};
-
-const transformer = new Transformer([pluginSourceLines]);
 
 /**
  * Markdown standard s'arrête à ###### (h6). Au-delà, on convertit les
- * lignes #######... en items de liste imbriqués, que markmap transforme
- * en nœuds enfants du titre au-dessus. Conversion ligne à ligne : le
+ * lignes #######... en items de liste imbriqués, dont buildTree fait des
+ * nœuds enfants du titre au-dessus. Conversion ligne à ligne : le
  * nombre de lignes est préservé, donc payload.lines reste exact et la
  * navigation/édition fonctionne à ces profondeurs.
  *
  * Dans une « zone profonde » (entre un titre 7+ et le titre 1-6 suivant),
- * les lignes de texte sont neutralisées : markmap ignore les paragraphes
- * sous les titres normaux, mais ici ils couperaient la liste synthétique
+ * les lignes de texte sont neutralisées : un paragraphe n'est pas un nœud
+ * sous un titre normal, mais ici il couperait la liste synthétique
  * en deux (nœud vide, hiérarchie cassée). On les remplace par des lignes
  * vides pour garder le même comportement — seuls les # font des nœuds.
  */
@@ -126,7 +93,7 @@ function annotateNotes(node: any, lines: string[]): void {
     // dont les lignes suivantes sont leurs frères, pas leur contenu)
     if (/^#+\s/.test(lines[start] ?? '')) {
       // les items de liste et les blocs de code sont déjà des nœuds
-      // (markmap) : ils ne font pas partie de la note
+      // (buildTree) : ils ne font pas partie de la note
       const notes: string[] = [];
       let inFence = false;
       for (let i = start + 1; i < lines.length && !/^#+\s/.test(lines[i]); i++) {
@@ -219,7 +186,7 @@ export function parse(source: string): ParseResult {
   const { data, content } = matter(source);
   const design: DesignOptions = (data && (data as any).mindmap) || {};
 
-  const { root } = transformer.transform(deepHeadingsToList(content));
+  const root = buildTree(deepHeadingsToList(content));
   annotateNotes(root, content.split('\n'));
   annotateStyles(root);
 

@@ -2,7 +2,10 @@
   "name": "@mindmark/core",
   "version": "0.1.0",
   "license": "MIT",
-  "repository": { "type": "git", "url": "https://github.com/zRenard/mindmark.git" },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/zRenard/mindmark.git"
+  },
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "scripts": {
@@ -11,9 +14,10 @@
   },
   "dependencies": {
     "gray-matter": "^4.0.3",
-    "markmap-lib": "^0.18.0"
+    "markdown-it": "^14.3.3"
   },
   "devDependencies": {
+    "@types/markdown-it": "^14.2.0",
     "d3": "^7.9.0",
     "typescript": "^5.5.0"
   }
