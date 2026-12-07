@@ -5,10 +5,15 @@ La documentation fonctionnelle est dans [README.md](README.md).
 
 ## Publication sur le Visual Studio Marketplace
 
-L'extension (`packages/vscode-extension`, nom `mindmark`, éditeur `zrenard`)
+L'extension (`packages/vscode-extension`, nom `zrenard-mindmark`, titre
+« Mindmark (zRenard) », éditeur `zrenard`)
 est publiée **uniquement par GitHub Actions**, via Trusted Publishing (OIDC).
 Il n'y a **aucun jeton d'accès** (PAT Azure DevOps) : ne pas en créer, ne pas
 utiliser `vsce login`, ne pas ajouter de secret `VSCE_PAT`.
+
+Le nom `mindmark` (et le titre « MindMark ») est déjà pris sur le
+Marketplace par un autre éditeur : ne pas revenir à ce nom. Le dépôt, la
+CLI et le core gardent le nom mindmark.
 
 ### Configuration côté Marketplace (déjà faite)
 
@@ -52,8 +57,8 @@ Conséquences pour le workflow
 4. Vérifier en local :
    ```bash
    npm test                       # build complet + tests
-   npm run package -w mindmark    # -> packages/vscode-extension/mindmark-<version>.vsix
-   "$LOCALAPPDATA/Programs/Microsoft VS Code/bin/code.cmd" --install-extension packages/vscode-extension/mindmark-<version>.vsix --force
+   npm run package -w zrenard-mindmark    # -> packages/vscode-extension/zrenard-mindmark-<version>.vsix
+   "$LOCALAPPDATA/Programs/Microsoft VS Code/bin/code.cmd" --install-extension packages/vscode-extension/zrenard-mindmark-<version>.vsix --force
    ```
    (`code` du PATH pointe vers `Code.exe` et ne fait rien en silence :
    passer par `code.cmd`.)

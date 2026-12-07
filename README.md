@@ -89,8 +89,8 @@ réécrit) ; seul le HTML statique de `render` n'est pas éditable.
 ### Paquet `.vsix` et publication
 
 ```bash
-npm run package -w mindmark   # -> packages/vscode-extension/mindmark-<version>.vsix
-code --install-extension packages/vscode-extension/mindmark-0.1.0.vsix   # essai local
+npm run package -w zrenard-mindmark   # -> packages/vscode-extension/zrenard-mindmark-<version>.vsix
+code --install-extension packages/vscode-extension/zrenard-mindmark-0.1.0.vsix   # essai local
 ```
 
 Le paquet contient le bundle minifié (`vscode:prepublish`), l'icône, le

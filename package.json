@@ -9,7 +9,7 @@
   ],
   "scripts": {
     "dev": "node packages/cli/dist/index.js serve examples/demo.md",
-    "build": "npm run build -w @mindmark/core && npm run build -w @mindmark/cli && npm run build -w mindmark",
+    "build": "npm run build -w @mindmark/core && npm run build -w @mindmark/cli && npm run build -w zrenard-mindmark",
     "watch": "npm run watch --workspaces --if-present",
     "pretest": "npm run build",
     "test": "node --test \"test/*.test.mjs\""
