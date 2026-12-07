@@ -1,6 +1,8 @@
 import esbuild from 'esbuild';
 
 const watch = process.argv.includes('--watch');
+// --production (vscode:prepublish) : bundle minifié, sans sourcemap
+const production = process.argv.includes('--production');
 
 /** Bundle l'extension (et le core avec) en un seul fichier CommonJS */
 const ctx = await esbuild.context({
@@ -10,7 +12,8 @@ const ctx = await esbuild.context({
   platform: 'node',
   format: 'cjs',
   external: ['vscode'],
-  sourcemap: true,
+  sourcemap: !production,
+  minify: production,
 });
 
 if (watch) {

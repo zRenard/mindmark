@@ -1,4 +1,5 @@
-import { Transformer } from 'markmap-lib';
+import { Transformer } from 'markmap-lib/no-plugins';
+import type { ITransformPlugin } from 'markmap-lib/no-plugins';
 import matter from 'gray-matter';
 import { RENDERERS_JS } from './renderers';
 import { D3_JS } from './d3.generated';
@@ -45,7 +46,40 @@ export interface ParseResult {
   lineOffset: number;
 }
 
-const transformer = new Transformer();
+/**
+ * Équivalent du plugin sourceLines de markmap : marque chaque bloc
+ * markdown-it de ses lignes source (data-lines), dont markmap tire
+ * payload.lines et payload.tag. Réécrit ici pour utiliser l'entrée
+ * `no-plugins` de markmap-lib : ses plugins par défaut embarquent
+ * highlight.js et KaTeX (~1,3 Mo), inutiles puisque la vue n'affiche que
+ * le texte des nœuds. Le frontmatter est retiré avant la transformation :
+ * pas de décalage à appliquer ici (voir ParseResult.lineOffset).
+ */
+const pluginSourceLines: ITransformPlugin = {
+  name: 'sourceLines',
+  transform(hooks) {
+    hooks.parser.tap((md: any) => {
+      const renderAttrs = md.renderer.renderAttrs.bind(md.renderer);
+      md.renderer.renderAttrs = (token: any) => {
+        if (token.block && token.map) token.attrSet('data-lines', token.map.join(','));
+        return renderAttrs(token);
+      };
+      const fence = md.renderer.rules.fence;
+      if (fence) {
+        md.renderer.rules.fence = (tokens: any[], idx: number, ...rest: any[]) => {
+          const html: string = fence(tokens, idx, ...rest);
+          const map = tokens[idx].map;
+          return html.startsWith('<pre>') && map
+            ? '<pre data-lines="' + map.join(',') + '"' + html.slice(4)
+            : html;
+        };
+      }
+    });
+    return {};
+  },
+};
+
+const transformer = new Transformer([pluginSourceLines]);
 
 /**
  * Markdown standard s'arrête à ###### (h6). Au-delà, on convertit les

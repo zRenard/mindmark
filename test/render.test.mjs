@@ -817,6 +817,20 @@ test('glisser-déposer : position selon la zone, clic suivant neutralisé', () =
   map.destroy();
 });
 
+test('parse : transformer allégé (cases à cocher et formules en texte brut)', () => {
+  const r = parse(['# R', '## Tâches', '- [ ] à faire', '- [x] fait', '## Aire $\\pi r^2$', '```js', 'x', '```'].join('\n'));
+  const flat = [];
+  (function walk(n) { flat.push(n); (n.children || []).forEach(walk); })(r.root);
+  // markmap encode les caractères non ASCII en entités HTML (à -> &#xe0;)
+  const decode = (s) => s.replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)));
+  const contents = flat.map((n) => decode(String(n.content)));
+  assert.ok(contents.includes('[ ] à faire'), 'case non cochée lisible');
+  assert.ok(contents.some((c) => c.startsWith('[x] ')), 'case cochée lisible');
+  assert.ok(contents.some((c) => c.includes('r^2')), 'formule laissée en texte');
+  // payload.lines/tag toujours présents (plugin sourceLines maison), y compris sur un bloc de code
+  for (const n of flat) assert.ok(n.payload && n.payload.lines && n.payload.tag, 'payload sur ' + n.content);
+});
+
 test('styles par nœud : lecture du commentaire <!-- {...} -->', () => {
   const r = parse([
     '# R',
