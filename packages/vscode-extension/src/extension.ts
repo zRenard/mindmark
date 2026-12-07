@@ -30,13 +30,28 @@ export function activate(context: vscode.ExtensionContext) {
         'mindmapPreview',
         `Mindmap : ${doc.fileName.split(/[\\/]/).pop()}`,
         { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true },
-        { enableScripts: true, retainContextWhenHidden: true }
+        {
+          enableScripts: true,
+          retainContextWhenHidden: true,
+          // images des notes : dossier du fichier (et dossiers du workspace)
+          localResourceRoots: [
+            vscode.Uri.joinPath(doc.uri, '..'),
+            ...(vscode.workspace.workspaceFolders ?? []).map((f) => f.uri),
+          ],
+        }
       );
       panels.set(key, panel);
 
       // Rendu initial : page complete
       const result = parse(doc.getText());
-      panel.webview.html = renderHtml(result, { webview: true });
+      // les URL relatives (images des notes) se résolvent depuis le dossier
+      // du fichier, converti en URI de webview
+      const baseHref = panel.webview.asWebviewUri(vscode.Uri.joinPath(doc.uri, '..')).toString() + '/';
+      panel.webview.html = renderHtml(result, {
+        webview: true,
+        baseHref,
+        imgSources: panel.webview.cspSource,
+      });
 
       // Rafraichissement live : on pousse seulement les donnees,
       // la webview conserve zoom et etat de pliage

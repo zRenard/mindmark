@@ -84,6 +84,7 @@ repliées le restent.
 
 L'édition fonctionne aussi dans le navigateur en mode `serve` (le fichier est
 réécrit) ; seul le HTML statique de `render` n'est pas éditable.
+`serve` n'écoute que sur la machine locale (127.0.0.1).
 
 ### Paquet `.vsix` et publication
 
@@ -176,9 +177,19 @@ Deviennent des nœuds : les titres (`#`…), les items de liste (imbriqués
 compris, contenu = premier paragraphe de l'item ; cases `[ ]`/`[x]` gardées
 en texte) et les blocs de code.
 
-Le reste du texte sous un titre (paragraphes, tableaux, citations) ne crée
-pas de nœud, mais il n'est pas perdu : le nœud porte une icône 📝 et le texte
-s'affiche en infobulle au survol.
+Le reste du texte sous un titre (paragraphes, tableaux, citations, images)
+ne crée pas de nœud : c'est la **note** du nœud, signalée par une icône 📝.
+
+- survol de 📝 : aperçu réduit (texte compact, images en vignettes, tronqué
+  si la note est longue)
+- clic sur 📝 : fenêtre avec la note complète, mise en forme (gras, listes,
+  liens, images en grand). `Échap`, `×` ou un clic à côté la ferme
+
+Les images s'écrivent en markdown, directes (`![](images/x.png)`) ou par
+référence (`![][2]` avec `[2]: images/x.png` n'importe où dans le fichier).
+Les chemins relatifs partent du dossier du fichier markdown (VSCode, `serve`
+et `render`). Le HTML brut d'une note est affiché comme du texte, jamais
+exécuté.
 
 Avec un seul titre `#`, il est la racine de la carte ; avec plusieurs, une
 racine vide les regroupe.

@@ -1,4 +1,4 @@
-import { buildTree, MindmapNode } from './tree';
+import { buildTree, collectReferences, renderNoteHtml, MindmapNode } from './tree';
 
 export type { MindmapNode };
 import matter from 'gray-matter';
@@ -80,12 +80,18 @@ function deepHeadingsToList(content: string): string {
     .join('\n');
 }
 
+/** Définition de référence markdown : `[2]: https://...` */
+const REF_DEFINITION = /^ {0,3}\[[^\]]+\]:\s*\S/;
+
 /**
  * Le texte libre sous un titre ne crée pas de nœud, mais il est signalé :
- * chaque nœud dont la section contient du texte reçoit payload.notes
- * (le texte, affiché en infobulle derrière une icône dans la vue).
+ * chaque nœud dont la section contient du texte reçoit payload.notes (le
+ * texte brut) et payload.notesHtml (le même, mis en forme : images,
+ * listes, liens), affichés au survol et au clic de l'icône 📝 de la vue.
+ * Les définitions de référence ([2]: url) ne sont pas du contenu : elles
+ * servent seulement à résoudre les ![][2] des notes (`env`).
  */
-function annotateNotes(node: any, lines: string[]): void {
+function annotateNotes(node: any, lines: string[], env: Record<string, unknown>): void {
   const spec = node?.payload?.lines;
   if (spec != null) {
     const start = Number(String(spec).split(',')[0]);
@@ -94,18 +100,23 @@ function annotateNotes(node: any, lines: string[]): void {
     if (/^#+\s/.test(lines[start] ?? '')) {
       // les items de liste et les blocs de code sont déjà des nœuds
       // (buildTree) : ils ne font pas partie de la note
-      const notes: string[] = [];
+      const notes: string[] = []; // texte brut, lignes non vides
+      const source: string[] = []; // markdown de la note, lignes vides comprises
       let inFence = false;
       for (let i = start + 1; i < lines.length && !/^#+\s/.test(lines[i]); i++) {
         if (/^ {0,3}(`{3,}|~{3,})/.test(lines[i])) { inFence = !inFence; continue; }
-        if (inFence || /^\s*(?:[-*+]|\d+[.)])\s/.test(lines[i])) continue;
+        if (inFence || /^\s*(?:[-*+]|\d+[.)])\s/.test(lines[i]) || REF_DEFINITION.test(lines[i])) continue;
+        source.push(lines[i]);
         const t = lines[i].trim();
         if (t) notes.push(t);
       }
-      if (notes.length) node.payload.notes = notes.join('\n');
+      if (notes.length) {
+        node.payload.notes = notes.join('\n');
+        node.payload.notesHtml = renderNoteHtml(source.join('\n'), env);
+      }
     }
   }
-  (node.children ?? []).forEach((c: any) => annotateNotes(c, lines));
+  (node.children ?? []).forEach((c: any) => annotateNotes(c, lines, env));
 }
 
 /** Attributs de style par nœud : commentaire `<!-- {...} -->` en fin de titre */
@@ -187,7 +198,7 @@ export function parse(source: string): ParseResult {
   const design: DesignOptions = (data && (data as any).mindmap) || {};
 
   const root = buildTree(deepHeadingsToList(content));
-  annotateNotes(root, content.split('\n'));
+  annotateNotes(root, content.split('\n'), collectReferences(content));
   annotateStyles(root);
 
   const jsonOptions: Record<string, unknown> = {};
@@ -454,6 +465,13 @@ export interface RenderOptions {
   live?: boolean;
   /** Ajoute une meta CSP compatible webview VSCode */
   webview?: boolean;
+  /**
+   * Base des URL relatives (images des notes) : dossier du fichier
+   * markdown, ex. URI webview du dossier. Doit finir par « / ».
+   */
+  baseHref?: string;
+  /** Sources d'images autorisées en plus (CSP webview), ex. webview.cspSource */
+  imgSources?: string;
   title?: string;
 }
 
@@ -472,8 +490,9 @@ export function renderHtml(result: ParseResult, opts: RenderOptions = {}): strin
   }).replace(/</g, '\\u003c'); // évite de fermer le <script> par accident
 
   const csp = opts.webview
-    ? `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src https: data:;">`
+    ? `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src https: data:${opts.imgSources ? ' ' + escapeHtml(opts.imgSources) : ''};">`
     : '';
+  const base = opts.baseHref ? `<base href="${escapeHtml(opts.baseHref).replace(/"/g, '&quot;')}">` : '';
 
   return `<!DOCTYPE html>
 <html lang="fr">
@@ -481,6 +500,7 @@ export function renderHtml(result: ParseResult, opts: RenderOptions = {}): strin
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 ${csp}
+${base}
 <title>${escapeHtml(opts.title ?? result.title)}</title>
 <style>
   html, body { margin: 0; padding: 0; height: 100%; }
@@ -496,6 +516,55 @@ ${csp}
     position: fixed; z-index: 30; pointer-events: none; white-space: nowrap;
     font: 12px sans-serif; padding: 4px 8px; border-radius: 6px;
     background: #24292e; color: #fff; opacity: 0.9;
+  }
+  /* note d'un nœud : aperçu réduit au survol de 📝, modale au clic */
+  .mm-note-tip {
+    position: fixed; z-index: 25; pointer-events: none;
+    max-width: 320px; padding: 8px 10px; border-radius: 8px;
+    background: #ffffff; color: #24292e; border: 1px solid #d0d7de;
+    box-shadow: 0 6px 18px rgba(0,0,0,0.25); font: 12px/1.4 sans-serif;
+  }
+  .mm-note-tip-body { max-height: 180px; overflow: hidden; position: relative; }
+  .mm-note-tip-body::after {
+    content: ''; position: absolute; left: 0; right: 0; top: 150px; height: 30px;
+    background: linear-gradient(rgba(255,255,255,0), #ffffff);
+  }
+  .mm-note-tip-body > :first-child { margin-top: 0; }
+  .mm-note-tip-body p, .mm-note-tip-body ul, .mm-note-tip-body ol { margin: 0 0 4px; }
+  .mm-note-tip-body ul, .mm-note-tip-body ol { padding-left: 18px; }
+  .mm-note-tip-body h1, .mm-note-tip-body h2, .mm-note-tip-body h3 { font-size: 12px; margin: 0 0 4px; }
+  .mm-note-tip-body img { max-height: 70px; max-width: 120px; vertical-align: middle; border-radius: 4px; }
+  .mm-note-tip-hint { margin-top: 6px; font-size: 11px; opacity: 0.6; }
+  .mm-note-modal {
+    position: fixed; inset: 0; z-index: 40; display: flex;
+    align-items: center; justify-content: center; background: rgba(0,0,0,0.45);
+  }
+  .mm-note-panel {
+    display: flex; flex-direction: column; width: min(760px, 90vw); max-height: 85vh;
+    background: #ffffff; color: #24292e; border-radius: 10px;
+    box-shadow: 0 12px 40px rgba(0,0,0,0.4); overflow: hidden;
+  }
+  .mm-note-head {
+    display: flex; align-items: center; gap: 12px; padding: 10px 14px;
+    border-bottom: 1px solid #d0d7de; font: 600 14px sans-serif;
+  }
+  .mm-note-title { flex: 1; }
+  .mm-note-close {
+    all: unset; cursor: pointer; font: 20px/1 sans-serif; padding: 2px 6px; border-radius: 4px;
+  }
+  .mm-note-close:hover { background: #eaeef2; }
+  .mm-note-body { padding: 12px 18px 16px; overflow: auto; font: 14px/1.55 sans-serif; user-select: text; }
+  .mm-note-body img { max-width: 100%; height: auto; border-radius: 6px; }
+  .mm-note-body pre { background: #f6f8fa; padding: 8px 10px; border-radius: 6px; overflow: auto; }
+  .mm-note-body code { font-size: 90%; }
+  .mm-note-body a { color: #1971c2; }
+  @media (prefers-color-scheme: dark) {
+    .mm-note-tip, .mm-note-panel { background: #2d2d2d; color: #d4d4d4; border-color: #454545; }
+    .mm-note-tip-body::after { background: linear-gradient(rgba(45,45,45,0), #2d2d2d); }
+    .mm-note-head { border-bottom-color: #454545; }
+    .mm-note-close:hover { background: #3c3c3c; }
+    .mm-note-body pre { background: #1e1e1e; }
+    .mm-note-body a { color: #4dabf7; }
   }
   /* bouton d'export (haut à droite) */
   .mm-toolbar { position: fixed; top: 10px; right: 10px; z-index: 15; }

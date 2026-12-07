@@ -512,8 +512,10 @@ test('notes : le texte libre est signalé par payload.notes et une icône', () =
   map.setData(r.root, r.jsonOptions);
   const icons = [...svg.querySelectorAll('text')].filter((t) => t.textContent === '📝');
   assert.equal(icons.length, 3, 'une icône par nœud annoté');
-  const titles = [...svg.querySelectorAll('title')].map((t) => t.textContent);
-  assert.ok(titles.some((t) => t.includes('croquis')), 'texte de la note en infobulle');
+  icons[0].dispatchEvent(new window.MouseEvent('mouseenter', { clientX: 10, clientY: 10 }));
+  const tip = window.document.querySelector('.mm-note-tip');
+  assert.ok(tip && tip.textContent.includes('croquis'), 'texte de la note en aperçu au survol');
+  icons[0].dispatchEvent(new window.MouseEvent('mouseleave'));
 
   window.mindmapNavigation.attachEditing('#mindmap', () => {});
   const txt = [...svg.querySelectorAll('text')].find((n) => n.textContent === 'Idée interface');
@@ -521,6 +523,82 @@ test('notes : le texte libre est signalé par payload.notes et une icône', () =
   const input = window.document.querySelector('.mm-edit');
   assert.equal(input.value, 'Idée interface', 'le champ de renommage ignore l\'icône');
   map.destroy();
+});
+
+test('notes : mise en forme, images, aperçu réduit au survol, modale au clic', () => {
+  const src = [
+    '# R', '',
+    '## Idée interface', '',
+    'Un **croquis** et un [lien](https://example.com/doc) :', '',
+    '![maquette][2]', '',
+    '<script>alert(1)</script>', '',
+    '### Enfant', '',
+    '## B', '',
+    '[2]: images/maquette.png', '',
+  ].join('\n');
+  const r = parse(src);
+  const idee = r.root.children[0];
+  const html = idee.payload.notesHtml;
+  assert.ok(html.includes('<strong>croquis</strong>'), 'markdown mis en forme');
+  assert.ok(html.includes('<img src="images/maquette.png" alt="maquette">'), 'image par référence résolue');
+  assert.ok(html.includes('&lt;script&gt;') && !html.includes('<script>'), 'HTML brut neutralisé');
+  assert.equal(r.root.children[1].payload.notes, undefined, 'définition [2]: url : pas une note');
+
+  for (const layout of ['tree', 'map', 'radial']) {
+    const { window, svg } = makeDom();
+    const opened = [];
+    window.open = (u) => { opened.push(u); return null; };
+    const view = window.createMindmapRenderer(layout, '#mindmap');
+    view.setData(r.root, r.jsonOptions);
+    const icon = [...svg.querySelectorAll('text')].find((t) => t.textContent === '📝');
+    assert.ok(icon, layout + ' : icône de note');
+    assert.equal(svg.querySelectorAll('title').length, 0, layout + ' : plus d\'infobulle système');
+
+    // survol : aperçu réduit, avec l'image en vignette et l'invitation au clic
+    icon.dispatchEvent(new window.MouseEvent('mouseenter', { clientX: 50, clientY: 50 }));
+    const tip = window.document.querySelector('.mm-note-tip');
+    assert.ok(tip.querySelector('.mm-note-tip-body img'), layout + ' : image dans l\'aperçu');
+    assert.ok(tip.textContent.includes('Cliquer pour ouvrir'), layout + ' : invitation au clic');
+    icon.dispatchEvent(new window.MouseEvent('mouseleave'));
+    assert.equal(window.document.querySelector('.mm-note-tip'), null, layout + ' : aperçu retiré');
+
+    // clic : modale complète, sans plier la branche
+    icon.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    const modal = window.document.querySelector('.mm-note-modal');
+    assert.ok(modal, layout + ' : modale ouverte');
+    assert.equal(modal.querySelector('.mm-note-title').textContent, 'Idée interface');
+    assert.ok(modal.querySelector('.mm-note-body img'), layout + ' : image dans la modale');
+    assert.ok(textsOf(svg).includes('Enfant'), layout + ' : clic sur 📝 ne plie pas la branche');
+    // un lien de la note s'ouvre comme ceux des nœuds
+    modal.querySelector('.mm-note-body a').dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+    assert.deepEqual(opened, ['https://example.com/doc'], layout + ' : lien de la note');
+    // Échap ferme
+    window.document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' }));
+    assert.equal(window.document.querySelector('.mm-note-modal'), null, layout + ' : Échap ferme');
+    // clic sur le fond ferme
+    icon.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    const overlay = window.document.querySelector('.mm-note-modal');
+    overlay.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    assert.equal(window.document.querySelector('.mm-note-modal'), null, layout + ' : clic à côté ferme');
+    view.destroy();
+  }
+
+  // fishbone : aperçu au survol du libellé, modale au clic
+  const { window, svg } = makeDom();
+  const fb = window.createMindmapRenderer('fishbone', '#mindmap');
+  fb.setData(r.root, r.jsonOptions);
+  const label = [...svg.querySelectorAll('text')].find((t) => t.textContent.startsWith('Idée interface'));
+  label.dispatchEvent(new window.MouseEvent('mouseenter', { clientX: 5, clientY: 5 }));
+  assert.ok(window.document.querySelector('.mm-note-tip'), 'fishbone : aperçu');
+  label.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  assert.ok(window.document.querySelector('.mm-note-modal'), 'fishbone : modale');
+  fb.destroy();
+
+  // page générée : base des images relatives et CSP webview
+  const page = renderHtml(r, { webview: true, baseHref: 'https://file+.vscode-resource.vscode-cdn.net/c%3A/notes/', imgSources: 'https://*.vscode-cdn.net' });
+  assert.ok(page.includes('<base href="https://file+.vscode-resource.vscode-cdn.net/c%3A/notes/">'));
+  assert.ok(page.includes("img-src https: data: https://*.vscode-cdn.net;"));
+  assert.ok(!renderHtml(r).includes('<base '), 'pas de base par défaut');
 });
 
 test('liens : icône cliquable sur les titres contenant [texte](url)', () => {
@@ -1259,6 +1337,19 @@ test('serve : POST /edit renomme dans le fichier et notifie via SSE', async () =
     // suppression de la racine refusée
     const delRoot = await post({ type: 'delete', line: cur.indexOf('# Séances manquées') });
     assert.equal(delRoot.status, 422);
+
+    // images des notes servies depuis le dossier du markdown, et rien d'autre
+    const { mkdirSync } = await import('node:fs');
+    mkdirSync(join(dir, 'images'));
+    writeFileSync(join(dir, 'images', 'maquette.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    const base = 'http://localhost:' + port;
+    const img = await fetch(base + '/images/maquette.png');
+    assert.equal(img.status, 200);
+    assert.equal(img.headers.get('content-type'), 'image/png');
+    assert.ok(img.headers.get('content-security-policy').includes("default-src 'none'"));
+    assert.equal((await fetch(base + '/doc.md')).status, 404, 'pas une image : refusé');
+    assert.equal((await fetch(base + '/%2e%2e/%2e%2e/secret.png')).status, 404, 'hors du dossier : refusé');
+    assert.equal((await fetch(base + '/images/absente.png')).status, 404);
   } finally {
     child.kill();
     rmSync(dir, { recursive: true, force: true });

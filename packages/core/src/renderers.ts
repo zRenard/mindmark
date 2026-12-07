@@ -79,6 +79,122 @@ export const RENDERERS_JS: string = String.raw`
     return d.parent.fill;
   }
 
+  // Note mise en forme (HTML produit par parse(), images comprises) ;
+  // à défaut, le texte brut échappé
+  function noteHtmlOf(datum) {
+    var n = datum && datum.payload ? datum : datum && datum.data ? datum.data : null;
+    if (!n || !n.payload) return null;
+    if (n.payload.notesHtml) return n.payload.notesHtml;
+    if (!n.payload.notes) return null;
+    var div = document.createElement('div');
+    div.textContent = n.payload.notes;
+    return '<p>' + div.innerHTML.split('\n').join('<br>') + '</p>';
+  }
+
+  /* Survol de l'icône de note : aperçu réduit (texte compact, images en  */
+  /* vignettes, tronqué). Clic : fenêtre modale avec la note complète.    */
+  var noteTip = null;
+  function hideNoteTip() {
+    if (noteTip) { noteTip.remove(); noteTip = null; }
+  }
+  function moveNoteTip(e) {
+    if (!noteTip) return;
+    var w = noteTip.offsetWidth || 320, h = noteTip.offsetHeight || 200;
+    var x = e.clientX + 14, y = e.clientY + 14;
+    if (x + w > window.innerWidth - 8) x = Math.max(8, e.clientX - w - 14);
+    if (y + h > window.innerHeight - 8) y = Math.max(8, e.clientY - h - 14);
+    noteTip.style.left = x + 'px';
+    noteTip.style.top = y + 'px';
+  }
+  function showNoteTip(datum, e, clickable) {
+    hideNoteTip();
+    var html = noteHtmlOf(datum);
+    if (!html) return;
+    noteTip = document.createElement('div');
+    noteTip.className = 'mm-note-tip';
+    var body = document.createElement('div');
+    body.className = 'mm-note-tip-body';
+    body.innerHTML = html;
+    noteTip.appendChild(body);
+    if (clickable) {
+      var hint = document.createElement('div');
+      hint.className = 'mm-note-tip-hint';
+      hint.textContent = 'Cliquer pour ouvrir la note';
+      noteTip.appendChild(hint);
+    }
+    document.body.appendChild(noteTip);
+    moveNoteTip(e);
+  }
+
+  function closeNoteModal() {
+    var open = document.querySelector('.mm-note-modal');
+    if (open) open.remove();
+    document.removeEventListener('keydown', noteModalKey, true);
+  }
+  function noteModalKey(e) {
+    if (e.key === 'Escape') { e.stopPropagation(); closeNoteModal(); }
+  }
+  function openNoteModal(datum) {
+    closeNoteModal();
+    hideNoteTip();
+    var html = noteHtmlOf(datum);
+    if (!html) return;
+    var n = datum.payload ? datum : datum.data;
+    var overlay = document.createElement('div');
+    overlay.className = 'mm-note-modal';
+    var panel = document.createElement('div');
+    panel.className = 'mm-note-panel';
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-modal', 'true');
+    var head = document.createElement('div');
+    head.className = 'mm-note-head';
+    var title = document.createElement('span');
+    title.className = 'mm-note-title';
+    title.textContent = stripHtml(n.content);
+    var close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'mm-note-close';
+    close.title = 'Fermer (Échap)';
+    close.textContent = '×';
+    close.addEventListener('click', closeNoteModal);
+    head.appendChild(title);
+    head.appendChild(close);
+    var body = document.createElement('div');
+    body.className = 'mm-note-body';
+    body.innerHTML = html;
+    // liens de la note : ouverts comme ceux des nœuds (webview : relayés)
+    body.addEventListener('click', function (e) {
+      var a = e.target.closest ? e.target.closest('a[href]') : null;
+      if (!a) return;
+      e.preventDefault();
+      openExternal(a.getAttribute('href'));
+    });
+    panel.appendChild(head);
+    panel.appendChild(body);
+    overlay.appendChild(panel);
+    overlay.addEventListener('click', function (e) { if (e.target === overlay) closeNoteModal(); });
+    document.addEventListener('keydown', noteModalKey, true);
+    document.body.appendChild(overlay);
+    close.focus();
+  }
+
+  // Branche l'aperçu au survol et (si clickable) la modale au clic sur une
+  // sélection d3 dont le datum est le nœud. stopPropagation : le clic ne
+  // plie pas la branche.
+  function bindNote(sel, clickable) {
+    if (clickable === undefined) clickable = true;
+    sel.on('mouseenter.note', function (e, d) { showNoteTip(d, e, clickable); })
+      .on('mousemove.note', moveNoteTip)
+      .on('mouseleave.note', hideNoteTip);
+    if (clickable) {
+      sel.style('cursor', 'pointer')
+        .on('click.note', function (e, d) {
+          e.stopPropagation();
+          openNoteModal(d);
+        });
+    }
+  }
+
   var LINK_ICON = '🔗'; // 🔗 : le titre contient un lien markdown [texte](url)
 
   // Premier lien du contenu HTML du nœud (markmap convertit déjà
@@ -194,6 +310,7 @@ export const RENDERERS_JS: string = String.raw`
     return function () {
       svg.on('.zoom', null);
       svg.on('.foldcancel', null);
+      hideNoteTip();
       svg.attr('data-sibling-axis', null);
       svg.selectAll('*').remove();
     };
@@ -388,8 +505,8 @@ export const RENDERERS_JS: string = String.raw`
         .attr('x', function (d) { return horizontal ? 3 : -d.w / 2 + 3; })
         .attr('y', function (d) { return d.h + 12; })
         .attr('font-size', 11)
-        .text(NOTE_ICON);
-      noted.append('title').text(function (d) { return noteOf(d); });
+        .text(NOTE_ICON)
+        .call(bindNote);
 
       // icône de lien cliquable (titre contenant [texte](url)) ; décalée
       // à droite de l'icône de note si les deux sont présentes.
@@ -554,8 +671,8 @@ export const RENDERERS_JS: string = String.raw`
         .attr('x', function (d) { return -d.w / 2 + 3; })
         .attr('y', function (d) { return d.h / 2 + 12; })
         .attr('font-size', 11)
-        .text(NOTE_ICON);
-      noted.append('title').text(function (d) { return noteOf(d); });
+        .text(NOTE_ICON)
+        .call(bindNote);
 
       // icône de lien cliquable ; stopPropagation évite de déclencher
       // aussi le pliage du nœud
@@ -750,8 +867,8 @@ export const RENDERERS_JS: string = String.raw`
         .attr('x', 3)
         .attr('y', function (d) { return d.h / 2 + 12; })
         .attr('font-size', 11)
-        .text(NOTE_ICON);
-      noted.append('title').text(function (d) { return noteOf(d); });
+        .text(NOTE_ICON)
+        .call(bindNote);
 
       // icône de lien cliquable (titre contenant [texte](url)) ; décalée
       // à droite de l'icône de note si les deux sont présentes.
@@ -953,7 +1070,7 @@ export const RENDERERS_JS: string = String.raw`
             .attr('font-family', 'sans-serif').attr('font-size', 13).attr('font-weight', 600)
             .attr('fill', textColor)
             .text(c.label);
-          if (c.notes) catText.append('title').text(c.notes);
+          if (c.notes) bindNote(catText, !c.link);
           if (c.link) {
             catText.style('cursor', 'pointer')
               .on('click', function () { openExternal(c.link); });
@@ -984,7 +1101,7 @@ export const RENDERERS_JS: string = String.raw`
               .attr('font-family', 'sans-serif').attr('font-size', 12)
               .attr('fill', textColorFor(leafColor))
               .text(lf.label);
-            if (lf.notes) leafText.append('title').text(lf.notes);
+            if (lf.notes) bindNote(leafText, !lf.link);
             if (lf.link) {
               leafText.style('cursor', 'pointer')
                 .on('click', function () { openExternal(lf.link); });
@@ -1007,6 +1124,7 @@ export const RENDERERS_JS: string = String.raw`
                 .attr('font-family', 'sans-serif').attr('font-size', 11)
                 .attr('fill', textColorFor(subColor))
                 .text(sub.label);
+              if (noteOf(sub.node)) bindNote(subText, !sub.link);
               if (sub.link) {
                 subText.style('cursor', 'pointer')
                   .on('click', function () { openExternal(sub.link); });

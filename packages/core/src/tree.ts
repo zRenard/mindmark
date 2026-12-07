@@ -13,6 +13,7 @@ export interface MindmapNode {
     tag: string;
     lines: string;
     notes?: string;
+    notesHtml?: string;
     style?: Record<string, unknown>;
   };
 }
@@ -108,4 +109,24 @@ export function buildTree(markdown: string): MindmapNode {
   }
 
   return top.children.length === 1 ? top.children[0] : top;
+}
+
+/**
+ * Rendu des notes (texte libre sous un titre) en HTML : gras, listes,
+ * liens, images. Instance séparée, sans HTML brut (html: false) : une
+ * balise écrite dans une note est affichée comme du texte, jamais
+ * exécutée dans la vue. Les liens javascript: & co. sont refusés par
+ * markdown-it (validateLink).
+ */
+const mdNotes = new MarkdownIt({ html: false, linkify: true });
+
+/** Définitions de référence du document ([2]: url), pour ![][2] dans une note */
+export function collectReferences(markdown: string): Record<string, unknown> {
+  const env: Record<string, unknown> = {};
+  mdNotes.parse(markdown, env);
+  return env;
+}
+
+export function renderNoteHtml(markdown: string, env: Record<string, unknown>): string {
+  return mdNotes.render(markdown, { ...env }).trim();
 }

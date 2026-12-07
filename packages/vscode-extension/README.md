@@ -11,7 +11,8 @@ Ouvrez un fichier `.md`, puis cliquez sur l'icône Mindmark dans la barre de
 titre de l'éditeur, ou `Ctrl+K M` (`Cmd+K M` sur Mac).
 
 Chaque titre (`#`, `##`, `###`…) devient un nœud ; les listes sous un titre
-aussi. Le texte libre sous un titre s'affiche en infobulle (icône 📝).
+aussi. Le texte libre sous un titre (images comprises) devient la note du
+nœud, signalée par 📝 : aperçu au survol, note complète mise en forme au clic.
 
 ## Éditer depuis la carte
 

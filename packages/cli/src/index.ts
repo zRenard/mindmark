@@ -1,10 +1,45 @@
 #!/usr/bin/env node
 import { Command } from 'commander';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, statSync } from 'node:fs';
 import { createServer, ServerResponse } from 'node:http';
-import { resolve, basename } from 'node:path';
+import { resolve, basename, dirname, extname, sep } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import chokidar from 'chokidar';
 import { parse, renderHtml, nodeEdit } from '@mindmark/core';
+
+/** Types des images servies par `serve` (notes : ![](images/x.png)) */
+const IMAGE_TYPES: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.svg': 'image/svg+xml',
+  '.avif': 'image/avif',
+  '.bmp': 'image/bmp',
+  '.ico': 'image/x-icon',
+};
+
+/**
+ * Chemin d'une image demandée, résolu dans `root` (dossier du markdown).
+ * null si le chemin sort du dossier, n'est pas une image ou n'existe pas.
+ */
+function imagePath(root: string, urlPath: string): string | null {
+  let rel: string;
+  try {
+    rel = decodeURIComponent(urlPath.split('?')[0]);
+  } catch {
+    return null;
+  }
+  const file = resolve(root, '.' + rel);
+  if (!file.startsWith(root + sep)) return null; // ../ : hors du dossier
+  if (!IMAGE_TYPES[extname(file).toLowerCase()]) return null;
+  try {
+    return statSync(file).isFile() ? file : null;
+  } catch {
+    return null;
+  }
+}
 
 const program = new Command();
 
@@ -22,7 +57,10 @@ program
     const src = resolve(fichier);
     const out = resolve(opts.output ?? src.replace(/\.md$/i, '') + '.html');
     const result = parse(readFileSync(src, 'utf8'));
-    writeFileSync(out, renderHtml(result));
+    // HTML écrit ailleurs que le markdown : les images relatives des notes
+    // restent résolues depuis le dossier du markdown
+    const baseHref = dirname(out) === dirname(src) ? undefined : pathToFileURL(dirname(src)).href + '/';
+    writeFileSync(out, renderHtml(result, { baseHref }));
     console.log(`Mindmap generee : ${out}`);
   });
 
@@ -77,6 +115,23 @@ program
         req.on('close', () => clients.delete(res));
         return;
       }
+      const urlPath = (req.url ?? '/').split('?')[0];
+      if (req.method === 'GET' && urlPath !== '/' && urlPath !== '/index.html') {
+        // images des notes, relatives au dossier du markdown ; jamais de
+        // script (une image SVG ouverte directement ne s'exécute pas)
+        const file = imagePath(dirname(src), urlPath);
+        if (!file) {
+          res.writeHead(404).end();
+          return;
+        }
+        res.writeHead(200, {
+          'Content-Type': IMAGE_TYPES[extname(file).toLowerCase()],
+          'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'",
+          'X-Content-Type-Options': 'nosniff',
+        });
+        res.end(readFileSync(file));
+        return;
+      }
       const result = parse(readFileSync(src, 'utf8'));
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(renderHtml(result, { live: true }));
@@ -98,7 +153,9 @@ program
       }
     });
 
-    server.listen(port, () => {
+    // localhost uniquement : /edit réécrit le fichier, il ne doit pas être
+    // joignable depuis le réseau
+    server.listen(port, '127.0.0.1', () => {
       console.log(`Mindmap servie sur http://localhost:${port} (Ctrl+C pour arreter)`);
     });
   });

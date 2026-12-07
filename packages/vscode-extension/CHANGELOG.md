@@ -10,6 +10,7 @@ Première version publiée.
   (clic droit), déplacement de branches (glisser-déposer)
 - Styles par nœud (`<!-- {"color": ..., "fold": true} -->`), réglables au clic droit
 - Navigation : `Ctrl+clic` vers le titre, surlignage du nœud sous le curseur
-- Notes (texte libre) en infobulle, liens cliquables, profondeur illimitée
+- Notes (texte libre, images comprises) : aperçu au survol, fenêtre mise en forme au clic
+- Liens cliquables, profondeur illimitée
 - Export de la carte en SVG et PNG
 - Fonctionne hors ligne
