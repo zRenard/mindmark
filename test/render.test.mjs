@@ -1055,7 +1055,8 @@ test('disposition : les enfants dépliés ne chevauchent pas un frère plus larg
   }
 });
 
-test('édition : double-clic sur une branche (pas seulement une feuille) renomme', async () => {
+test('édition : double-clic sur une branche renomme sans plier (rapide ou lent)', async () => {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   for (const layout of ['tree', 'map', 'radial']) {
     const { window, svg } = makeDom();
     const view = window.createMindmapRenderer(layout, '#mindmap');
@@ -1063,25 +1064,50 @@ test('édition : double-clic sur une branche (pas seulement une feuille) renomme
     const renames = [];
     window.mindmapNavigation.attachEditing('#mindmap', (line, text) => renames.push(text));
     const textOf = (label) => [...svg.querySelectorAll('text')].find((n) => n.textContent === label);
+    // séquence réelle d'un clic : mousedown, mouseup, click (detail = rang du clic)
+    const press = (label, detail) => {
+      const el = textOf(label);
+      for (const type of ['mousedown', 'mouseup', 'click'])
+        el.dispatchEvent(new window.MouseEvent(type, { bubbles: true, detail, view: window }));
+      return el;
+    };
+    const dbl = (el) => el.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true, detail: 2, view: window }));
+    const finish = (value) => {
+      const input = window.document.querySelector('.mm-edit');
+      input.value = value;
+      input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    };
 
-    // séquence réelle d'un double-clic : click (detail 1), click (detail 2), dblclick.
-    // Le premier clic replie la branche et redessine : le second vise le nouvel élément.
-    textOf('Environnement').dispatchEvent(new window.MouseEvent('click', { bubbles: true, detail: 1 }));
-    const second = textOf('Environnement');
-    second.dispatchEvent(new window.MouseEvent('click', { bubbles: true, detail: 2 }));
-    second.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true, detail: 2 }));
-
-    const input = window.document.querySelector('.mm-edit');
-    assert.ok(input, layout + ' : champ de renommage ouvert sur une branche');
+    // 1) double-clic rapide : le pliage en attente est annulé, rien ne bouge
+    press('Environnement', 1);
+    dbl(press('Environnement', 2));
+    let input = window.document.querySelector('.mm-edit');
+    assert.ok(input, layout + ' : renommage ouvert (rapide)');
     assert.equal(input.value, 'Environnement');
+    await wait(300);
+    assert.ok(textsOf(svg).includes('Météo'), layout + ' : branche jamais repliée (rapide)');
+    finish('Cadre');
 
-    await new Promise((r) => setTimeout(r, 0)); // le second clic, reporté, annule le premier
-    assert.ok(textsOf(svg).includes('Météo'), layout + ' : branche revenue à son état (dépliée)');
-    assert.ok(window.document.querySelector('.mm-edit'), layout + ' : le champ survit au redessin');
+    // 2) double-clic lent : le premier clic a replié (la disposition a bougé),
+    //    le second tombe sur un autre nœud ; on renomme quand même le premier
+    //    et le repli est annulé
+    press('Environnement', 1);
+    await wait(300);
+    assert.ok(!textsOf(svg).includes('Météo'), layout + ' : replié après le délai');
+    dbl(press('Physique', 2));
+    input = window.document.querySelector('.mm-edit');
+    assert.ok(input, layout + ' : renommage ouvert (lent)');
+    assert.equal(input.value, 'Environnement', layout + ' : nœud du premier clic');
+    await wait(0);
+    assert.ok(textsOf(svg).includes('Météo'), layout + ' : repli annulé (lent)');
+    finish('Contexte');
+    assert.deepEqual(renames, ['Cadre', 'Contexte'], layout + ' : deux renommages');
 
-    input.value = 'Cadre';
-    input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-    assert.deepEqual(renames, ['Cadre'], layout + ' : renommage émis');
+    // 3) clic simple : repli après le délai
+    press('Environnement', 1);
+    assert.ok(textsOf(svg).includes('Météo'), layout + ' : pas encore replié');
+    await wait(300);
+    assert.ok(!textsOf(svg).includes('Météo'), layout + ' : replié');
     view.destroy();
   }
 });

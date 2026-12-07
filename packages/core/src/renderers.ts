@@ -126,16 +126,41 @@ export const RENDERERS_JS: string = String.raw`
     d3.select(svgNode).call(zoom.transform, d3.zoomIdentity.translate(tx, ty).scale(scale));
   }
 
-  // Un double-clic (renommage) commence par deux clics, et chaque clic sur
-  // une branche la replie/déplie en redessinant la carte : l'élément sous la
-  // souris est remplacé. Si le second clic redessinait aussi, le dblclick
-  // partirait vers un élément détaché du document et n'atteindrait jamais le
-  // gestionnaire de renommage. Le second clic (e.detail >= 2) est donc
-  // reporté après le dblclick : il annule le premier, la branche retrouve
-  // son état et le champ de renommage s'ouvre. Un clic simple reste immédiat.
-  function onFoldClick(e, apply) {
-    if (e && e.detail >= 2) setTimeout(apply, 0);
-    else apply();
+  // Pliage au clic sans gêner le double-clic (renommage). Un double-clic
+  // commence par deux clics, et plier une branche recalcule toute la
+  // disposition : le nœud se déplace, le second clic tomberait ailleurs.
+  //  - le pliage d'un clic simple attend FOLD_DELAY ; un second clic
+  //    (e.detail >= 2) arrivé entre-temps l'annule : rien ne bouge
+  //  - double-clic plus lent : le pliage a eu lieu, le second clic l'annule
+  //    après coup (après le dblclick, qui vise le nœud du premier clic :
+  //    voir attachEditing)
+  // Un clic sans detail (déclenché par script) plie immédiatement.
+  // Un « foldClicker » par renderer : l'état est commun à tous ses nœuds.
+  // Le second clic est capté sur le svg entier (il peut tomber sur une
+  // feuille, la racine ou le fond une fois la disposition recalculée).
+  var FOLD_DELAY = 250;
+  function foldClicker(svg) {
+    var pending = null; // pliage en attente
+    var done = null;    // dernier pliage appliqué : { apply, time }
+    svg.on('click.foldcancel', function (e) {
+      if (e.detail < 2) return;
+      if (pending) { clearTimeout(pending); pending = null; return; }
+      if (done && Date.now() - done.time < 1000) {
+        var undo = done.apply;
+        done = null;
+        setTimeout(undo, 0); // après le dblclick
+      }
+    }, true);
+    return function (e, apply) {
+      if (!e || !e.detail) { apply(); return; }
+      if (e.detail >= 2) return; // traité par click.foldcancel
+      if (pending) clearTimeout(pending);
+      pending = setTimeout(function () {
+        pending = null;
+        apply();
+        done = { apply: apply, time: Date.now() };
+      }, FOLD_DELAY);
+    };
   }
 
   // Position horizontale en colonnes : une colonne par profondeur et par
@@ -168,6 +193,7 @@ export const RENDERERS_JS: string = String.raw`
   function destroyer(svg) {
     return function () {
       svg.on('.zoom', null);
+      svg.on('.foldcancel', null);
       svg.attr('data-sibling-axis', null);
       svg.selectAll('*').remove();
     };
@@ -227,6 +253,7 @@ export const RENDERERS_JS: string = String.raw`
     var first = true;
     var folded = {};
     var foldSeen = {}; // nœuds dont l'attribut fold a déjà été appliqué
+    var onFoldClick = foldClicker(svg);
     var last = null;
 
     var ROW = 38;      // pas fixe entre deux frères en horizontal (right/left)
@@ -430,6 +457,7 @@ export const RENDERERS_JS: string = String.raw`
     var first = true;
     var folded = {}; // clés des nœuds repliés
     var foldSeen = {}; // nœuds dont l'attribut fold a déjà été appliqué
+    var onFoldClick = foldClicker(svg);
     var last = null; // dernières données reçues, pour re-rendre au clic
 
     function render() {
@@ -589,6 +617,7 @@ export const RENDERERS_JS: string = String.raw`
     var first = true;
     var folded = {};
     var foldSeen = {}; // nœuds dont l'attribut fold a déjà été appliqué
+    var onFoldClick = foldClicker(svg);
     var last = null;
 
     var GAP_X = 44; // espace horizontal entre un nœud et ses enfants
@@ -1052,8 +1081,32 @@ export const RENDERERS_JS: string = String.raw`
     // onRename(ligne du titre, nouveau texte). Entrée/clic ailleurs
     // valide, Échap annule.
     attachEditing: function (selector, onRename) {
-      document.querySelector(selector).addEventListener('dblclick', function (e) {
+      var svgEl = document.querySelector(selector);
+      // Nœud sous le premier appui d'un double-clic : si ce premier clic a
+      // replié/déplié une branche, la disposition a bougé et le dblclick
+      // peut tomber sur un autre élément. C'est ce nœud-là qu'on renomme.
+      var firstDown = null;
+      svgEl.addEventListener('mousedown', function (e) {
+        if (e.detail > 1) return;
+        var h = findNode(e.target);
+        firstDown = h ? { line: h.lines[0], time: Date.now() } : null;
+      }, true);
+      function currentElementFor(line) {
+        var found = null;
+        svgEl.querySelectorAll('g').forEach(function (el) {
+          var l = nodeLines(el.__data__);
+          if (!found && l && l[0] === line && el.querySelector('rect')) found = el;
+        });
+        return found;
+      }
+
+      svgEl.addEventListener('dblclick', function (e) {
         var hit = findNode(e.target);
+        if (firstDown && Date.now() - firstDown.time < 1500 && (!hit || hit.lines[0] !== firstDown.line)) {
+          var el = currentElementFor(firstDown.line);
+          if (el) hit = { el: el, lines: nodeLines(el.__data__), datum: el.__data__ };
+        }
+        firstDown = null;
         if (!hit) return;
         e.preventDefault();
         e.stopPropagation();
