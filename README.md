@@ -3,6 +3,10 @@
 Visualise (v1) puis édite (v2) des fichiers markdown en vue mindmap.
 Utilisable via une extension VSCode ou en ligne de commande.
 
+Extension VSCode : « Mindmark (zRenard) » sur le
+[Marketplace](https://marketplace.visualstudio.com/items?itemName=zrenard.zrenard-mindmark)
+(`code --install-extension zrenard.zrenard-mindmark`).
+
 ## Prérequis
 
 - Node.js >= 20 (npm >= 7 pour les workspaces, inclus)
@@ -233,11 +237,13 @@ qui les définissent.
 
 ## Feuille de route
 
-- **v1 (actuelle)** : visualisation — CLI + aperçu VSCode live
-- **v2 (en cours)** : édition bidirectionnelle depuis la vue — renommage au
-  double-clic ✓, ajout/suppression de nœuds au clic droit ✓, déplacement par
-  glisser-déposer ✓, export PNG/SVG ✓, attributs de style par nœud ✓ ;
-  à venir : publication Marketplace
+- **v1** ✓ : visualisation — CLI + aperçu VSCode live
+- **v2** ✓ : édition bidirectionnelle depuis la vue — renommage au
+  double-clic, ajout/suppression de nœuds au clic droit, déplacement par
+  glisser-déposer, export PNG/SVG, attributs de style par nœud, notes avec
+  images
+- **Publication** ✓ : extension 0.1.0 sur le
+  [Marketplace](https://marketplace.visualstudio.com/items?itemName=zrenard.zrenard-mindmark)
 
 ## Licence
 

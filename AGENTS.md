@@ -18,7 +18,7 @@ CLI et le core gardent le nom mindmark.
 ### Configuration côté Marketplace (déjà faite)
 
 Politique Trusted Publishing du publisher `zrenard`
-(https://marketplace.visualstudio.com/manage) :
+(<https://marketplace.visualstudio.com/manage>) :
 
 | Champ            | Valeur                 |
 |------------------|------------------------|
@@ -61,17 +61,21 @@ Conséquences pour le workflow
    [packages/vscode-extension/README.md](packages/vscode-extension/README.md)
    si des fonctionnalités visibles changent (c'est la page Marketplace).
 4. Vérifier en local :
+
    ```bash
    npm test                       # build complet + tests
    npm run package -w zrenard-mindmark    # -> packages/vscode-extension/zrenard-mindmark-<version>.vsix
    "$LOCALAPPDATA/Programs/Microsoft VS Code/bin/code.cmd" --install-extension packages/vscode-extension/zrenard-mindmark-<version>.vsix --force
    ```
+
    (`code` du PATH pointe vers `Code.exe` et ne fait rien en silence :
    passer par `code.cmd`.)
 5. Commiter, pousser `main`, puis pousser le tag **égal à la version** :
+
    ```bash
    git tag vX.Y.Z && git push origin vX.Y.Z
    ```
+
    Le workflow vérifie que le tag correspond à la version, lance `npm ci`
    et `npm test`, puis publie. Il peut aussi être lancé à la main (onglet
    Actions, *Run workflow*) : il publie alors la version du `package.json`.
@@ -94,4 +98,7 @@ publication, monter la version plutôt que repousser le tag.
   `String.raw` : **aucun backtick ni `${`** à l'intérieur, y compris dans
   les commentaires.
 - Tests : `npm test` (jsdom, `node --test test/*.test.mjs`) ; ils doivent
-  tous passer avant une publication.
+  tous passer avant une publication. Le workflow
+  [.github/workflows/ci.yml](.github/workflows/ci.yml) les lance à chaque
+  push sur `main` et à chaque pull request (sans `actions/checkout`, comme
+  publish.yml).
