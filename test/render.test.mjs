@@ -1010,6 +1010,37 @@ test('édition : clic droit ouvre le menu, actions émises', () => {
   map.destroy();
 });
 
+test('édition : double-clic sur une branche (pas seulement une feuille) renomme', async () => {
+  for (const layout of ['tree', 'map', 'radial']) {
+    const { window, svg } = makeDom();
+    const view = window.createMindmapRenderer(layout, '#mindmap');
+    view.setData(result.root, result.jsonOptions);
+    const renames = [];
+    window.mindmapNavigation.attachEditing('#mindmap', (line, text) => renames.push(text));
+    const textOf = (label) => [...svg.querySelectorAll('text')].find((n) => n.textContent === label);
+
+    // séquence réelle d'un double-clic : click (detail 1), click (detail 2), dblclick.
+    // Le premier clic replie la branche et redessine : le second vise le nouvel élément.
+    textOf('Environnement').dispatchEvent(new window.MouseEvent('click', { bubbles: true, detail: 1 }));
+    const second = textOf('Environnement');
+    second.dispatchEvent(new window.MouseEvent('click', { bubbles: true, detail: 2 }));
+    second.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true, detail: 2 }));
+
+    const input = window.document.querySelector('.mm-edit');
+    assert.ok(input, layout + ' : champ de renommage ouvert sur une branche');
+    assert.equal(input.value, 'Environnement');
+
+    await new Promise((r) => setTimeout(r, 0)); // le second clic, reporté, annule le premier
+    assert.ok(textsOf(svg).includes('Météo'), layout + ' : branche revenue à son état (dépliée)');
+    assert.ok(window.document.querySelector('.mm-edit'), layout + ' : le champ survit au redessin');
+
+    input.value = 'Cadre';
+    input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    assert.deepEqual(renames, ['Cadre'], layout + ' : renommage émis');
+    view.destroy();
+  }
+});
+
 test('édition : double-clic ouvre un champ, Entrée renomme, Échap annule', () => {
   const { window, svg } = makeDom();
   const map = window.createMindmapRenderer('map', '#mindmap');

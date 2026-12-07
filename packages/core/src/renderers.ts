@@ -126,6 +126,18 @@ export const RENDERERS_JS: string = String.raw`
     d3.select(svgNode).call(zoom.transform, d3.zoomIdentity.translate(tx, ty).scale(scale));
   }
 
+  // Un double-clic (renommage) commence par deux clics, et chaque clic sur
+  // une branche la replie/déplie en redessinant la carte : l'élément sous la
+  // souris est remplacé. Si le second clic redessinait aussi, le dblclick
+  // partirait vers un élément détaché du document et n'atteindrait jamais le
+  // gestionnaire de renommage. Le second clic (e.detail >= 2) est donc
+  // reporté après le dblclick : il annule le premier, la branche retrouve
+  // son état et le champ de renommage s'ouvre. Un clic simple reste immédiat.
+  function onFoldClick(e, apply) {
+    if (e && e.detail >= 2) setTimeout(apply, 0);
+    else apply();
+  }
+
   function destroyer(svg) {
     return function () {
       svg.on('.zoom', null);
@@ -225,9 +237,11 @@ export const RENDERERS_JS: string = String.raw`
       }
       function toggle(e, d) {
         if (!hasKids(d) || d.depth === 0) return;
-        if (folded[d.key]) delete folded[d.key];
-        else folded[d.key] = true;
-        render();
+        onFoldClick(e, function () {
+          if (folded[d.key]) delete folded[d.key];
+          else folded[d.key] = true;
+          render();
+        });
       }
 
       var tree = horizontal
@@ -420,9 +434,11 @@ export const RENDERERS_JS: string = String.raw`
       }
       function toggle(e, d) {
         if (!hasKids(d)) return;
-        if (folded[d.key]) delete folded[d.key];
-        else folded[d.key] = true;
-        render(); // le zoom est conservé : on ne redessine que le contenu de g
+        onFoldClick(e, function () {
+          if (folded[d.key]) delete folded[d.key];
+          else folded[d.key] = true;
+          render(); // le zoom est conservé : on ne redessine que le contenu de g
+        });
       }
 
       var maxDepth = 0;
@@ -581,9 +597,11 @@ export const RENDERERS_JS: string = String.raw`
       }
       function toggle(e, d) {
         if (!hasKids(d) || d.depth === 0) return;
-        if (folded[d.key]) delete folded[d.key];
-        else folded[d.key] = true;
-        render();
+        onFoldClick(e, function () {
+          if (folded[d.key]) delete folded[d.key];
+          else folded[d.key] = true;
+          render();
+        });
       }
 
       // répartition des branches : à droite jusqu'à la moitié du poids
