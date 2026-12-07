@@ -1,6 +1,7 @@
 import { Transformer } from 'markmap-lib';
 import matter from 'gray-matter';
 import { RENDERERS_JS } from './renderers';
+import { D3_JS } from './d3.generated';
 
 /** Dispositions disponibles pour la vue */
 export type MindmapLayout = 'tree' | 'map' | 'radial' | 'fishbone';
@@ -364,9 +365,10 @@ export interface RenderOptions {
   title?: string;
 }
 
-const CDN_D3 = 'https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js';
-
-/** Génère une page HTML autonome affichant la mindmap */
+/**
+ * Génère une page HTML autonome affichant la mindmap. d3 y est embarqué
+ * (aucun CDN) : la page fonctionne hors ligne.
+ */
 export function renderHtml(result: ParseResult, opts: RenderOptions = {}): string {
   const payload = JSON.stringify({
     root: result.root,
@@ -377,7 +379,7 @@ export function renderHtml(result: ParseResult, opts: RenderOptions = {}): strin
   }).replace(/</g, '\\u003c'); // évite de fermer le <script> par accident
 
   const csp = opts.webview
-    ? `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src https://cdn.jsdelivr.net 'unsafe-inline'; style-src 'unsafe-inline'; img-src https: data:;">`
+    ? `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src https: data:;">`
     : '';
 
   return `<!DOCTYPE html>
@@ -420,7 +422,9 @@ ${csp}
 </head>
 <body>
 <svg id="mindmap"></svg>
-<script src="${CDN_D3}"></script>
+<script>
+${D3_JS}
+</script>
 <script>
 ${RENDERERS_JS}
 </script>

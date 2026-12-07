@@ -69,6 +69,23 @@ test('renderHtml : les 4 layouts produisent le bon payload', () => {
   }
 });
 
+test('renderHtml : d3 embarqué, aucun script externe (hors ligne)', () => {
+  const html = renderHtml(result, { webview: true });
+  assert.ok(!/<script[^>]+src=/.test(html), 'aucun <script src=...>');
+  assert.ok(!html.includes('cdn.jsdelivr'), 'plus de CDN');
+  assert.ok(/d3 v7\.\d+\.\d+ \| /.test(html), 'licence de d3 conservée');
+  assert.ok(html.includes("script-src 'unsafe-inline';"), 'CSP webview sans origine externe');
+
+  // la page s'exécute seule : d3 et les renderers proviennent du HTML
+  // (le rendu lui-même échoue sous jsdom, sans canvas ni getBBox : erreurs
+  // ignorées ici, le rendu est couvert par les autres tests)
+  const { VirtualConsole } = require('jsdom');
+  const dom = new JSDOM(html, { runScripts: 'dangerously', pretendToBeVisual: true, virtualConsole: new VirtualConsole() });
+  assert.equal(typeof dom.window.d3.select, 'function', 'd3 chargé depuis la page');
+  assert.equal(typeof dom.window.createMindmapRenderer, 'function', 'renderers chargés');
+  dom.window.close();
+});
+
 test('parse : direction validée (right par défaut)', () => {
   const withDir = parse('---\nmindmap:\n  direction: left\n---\n# R\n## A\n');
   assert.equal(withDir.jsonOptions.direction, 'left');

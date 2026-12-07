@@ -6,14 +6,15 @@
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "watch": "tsc -p tsconfig.json --watch"
+    "build": "node scripts/embed-d3.mjs && tsc -p tsconfig.json",
+    "watch": "node scripts/embed-d3.mjs && tsc -p tsconfig.json --watch"
   },
   "dependencies": {
     "gray-matter": "^4.0.3",
     "markmap-lib": "^0.18.0"
   },
   "devDependencies": {
+    "d3": "^7.9.0",
     "typescript": "^5.5.0"
   }
 }

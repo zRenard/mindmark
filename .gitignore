@@ -3,3 +3,4 @@ dist/
 *.vsix
 *.tsbuildinfo
 examples/revontulet.md
+packages/core/src/d3.generated.ts

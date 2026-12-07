@@ -144,8 +144,9 @@ Changer `layout:` ou `direction:` dans le frontmatter met la vue à jour en dire
 pendant l'édition live. `palette` s'applique à tous les modes, `expandLevel` aux
 modes `tree`, `map` et `radial`. Zoom et déplacement à la souris dans tous les modes.
 
-Les quatre dispositions sont rendues par du D3 maison ; d3 est la seule dépendance
-chargée depuis un CDN (jsDelivr) — la vue nécessite donc une connexion internet.
+Les quatre dispositions sont rendues par du D3 maison. d3 est embarqué dans la
+page générée (copié au build depuis `node_modules`, licence ISC incluse) : aucun
+CDN, la vue fonctionne hors ligne, y compris le HTML autonome de `render`.
 `colorFreezeLevel`, `maxWidth` et `duration`, hérités d'une ancienne version qui
 délégait `tree` à la librairie markmap, sont désormais sans effet ; ils restent
 acceptés dans le frontmatter sans erreur, pour ne pas casser d'anciens fichiers
