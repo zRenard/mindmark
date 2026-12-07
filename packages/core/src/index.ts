@@ -375,6 +375,7 @@ export function renderHtml(result: ParseResult, opts: RenderOptions = {}): strin
     jsonOptions: result.jsonOptions,
     layout: result.layout,
     lineOffset: result.lineOffset,
+    title: opts.title ?? result.title,
     live: !!opts.live,
   }).replace(/</g, '\\u003c'); // évite de fermer le <script> par accident
 
@@ -404,6 +405,16 @@ ${csp}
     font: 12px sans-serif; padding: 4px 8px; border-radius: 6px;
     background: #24292e; color: #fff; opacity: 0.9;
   }
+  /* bouton d'export (haut à droite) */
+  .mm-toolbar { position: fixed; top: 10px; right: 10px; z-index: 15; }
+  .mm-toolbar button {
+    font: 12px sans-serif; padding: 5px 10px; cursor: pointer; border-radius: 6px;
+    background: #ffffff; color: #24292e; border: 1px solid #d0d7de; opacity: 0.85;
+  }
+  .mm-toolbar button:hover { opacity: 1; }
+  @media (prefers-color-scheme: dark) {
+    .mm-toolbar button { background: #2d2d2d; color: #d4d4d4; border-color: #454545; }
+  }
   /* menu contextuel d'actions sur un nœud */
   .mm-menu {
     position: fixed; z-index: 20; display: flex; flex-direction: column;
@@ -422,6 +433,7 @@ ${csp}
 </head>
 <body>
 <svg id="mindmap"></svg>
+<div class="mm-toolbar"><button type="button" id="mm-export" title="Exporter la carte entière">⤓ Exporter</button></div>
 <script>
 ${D3_JS}
 </script>
@@ -487,6 +499,51 @@ ${RENDERERS_JS}
     if (!m) return;
     if (m.type === 'setData') apply(m);
     else if (m.type === 'highlight') window.mindmapNavigation.highlight('#mindmap', m.line - lineOffset);
+  });
+
+  // Export SVG/PNG de la carte entière. Navigateur : téléchargement direct.
+  // Webview VSCode (téléchargements bloqués) : relayé à l'extension, qui
+  // propose un emplacement d'enregistrement.
+  function exportAs(format) {
+    const name = String(DATA.title || 'mindmap').replace(/[\\\\/:*?"<>|]+/g, '-') /* \\\\ : template literal -> \\ dans la page */.trim() || 'mindmap';
+    const deliver = (data) => {
+      if (!data) return;
+      if (vscodeApi) {
+        vscodeApi.postMessage({ type: 'export', format, data, name });
+        return;
+      }
+      const a = document.createElement('a');
+      a.href = format === 'svg' ? 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(data) : data;
+      a.download = name + '.' + format;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    };
+    if (format === 'svg') {
+      const out = window.mindmapExport.svg('#mindmap');
+      deliver(out && out.svg);
+    } else {
+      window.mindmapExport.png('#mindmap', deliver);
+    }
+  }
+  document.getElementById('mm-export').addEventListener('click', (e) => {
+    e.stopPropagation();
+    const open = document.querySelector('.mm-menu');
+    if (open) open.remove();
+    const menu = document.createElement('div');
+    menu.className = 'mm-menu';
+    [['Exporter en SVG', 'svg'], ['Exporter en PNG', 'png']].forEach(([label, format]) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = label;
+      b.addEventListener('click', () => { menu.remove(); exportAs(format); });
+      menu.appendChild(b);
+    });
+    const r = e.currentTarget.getBoundingClientRect();
+    menu.style.top = r.bottom + 4 + 'px';
+    menu.style.right = window.innerWidth - r.right + 'px';
+    document.body.appendChild(menu);
+    setTimeout(() => document.addEventListener('click', () => menu.remove(), { once: true }), 0);
   });
 
   // Mises a jour poussees par "mindmap serve" (SSE)

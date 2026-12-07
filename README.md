@@ -70,6 +70,17 @@ Navigation et édition entre l'éditeur et la vue :
 
 Toutes ces interactions fonctionnent dans les quatre dispositions.
 
+### Export PNG / SVG
+
+Le bouton **⤓ Exporter** en haut à droite de la vue exporte la carte entière,
+quel que soit le zoom courant, en SVG (vectoriel, fond transparent) ou en PNG
+(fond blanc, résolution ×2). L'export reflète l'état affiché : les branches
+repliées le restent.
+
+- dans le navigateur (`serve` ou HTML de `render`) : téléchargement direct
+- dans VSCode : une boîte « Enregistrer sous » propose un emplacement, par
+  défaut à côté du fichier markdown
+
 L'édition fonctionne aussi dans le navigateur en mode `serve` (le fichier est
 réécrit) ; seul le HTML statique de `render` n'est pas éditable.
 
@@ -163,8 +174,8 @@ qui les définissent.
 - **v1 (actuelle)** : visualisation — CLI + aperçu VSCode live
 - **v2 (en cours)** : édition bidirectionnelle depuis la vue — renommage au
   double-clic ✓, ajout/suppression de nœuds au clic droit ✓, déplacement par
-  glisser-déposer ✓ ; à venir : attributs de style par nœud (`<!-- {...} -->`),
-  export PNG/SVG, publication Marketplace
+  glisser-déposer ✓, export PNG/SVG ✓ ; à venir : attributs de style par nœud
+  (`<!-- {...} -->`), publication Marketplace
 
 ## Licence
 

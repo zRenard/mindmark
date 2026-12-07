@@ -1206,6 +1206,77 @@ export const RENDERERS_JS: string = String.raw`
     },
   };
 
+  /* ------------------------------------------------------------------ */
+  /* Export : la carte entière (indépendamment du zoom courant) en SVG    */
+  /* autonome, ou en PNG via un canvas. Tous les styles des nœuds sont    */
+  /* posés en attributs par les renderers : la copie se suffit à elle-même.*/
+  /* ------------------------------------------------------------------ */
+  var EXPORT_PAD = 20;
+
+  function exportSvgString(selector, background) {
+    var svgEl = document.querySelector(selector);
+    var g = svgEl.querySelector('g');
+    if (!g) return null;
+    var bbox = g.getBBox(); // repère propre du <g>, hors transformation de zoom
+    var x = bbox.x - EXPORT_PAD, y = bbox.y - EXPORT_PAD;
+    var w = Math.ceil(bbox.width + 2 * EXPORT_PAD);
+    var h = Math.ceil(bbox.height + 2 * EXPORT_PAD);
+
+    var clone = svgEl.cloneNode(true);
+    clone.removeAttribute('id');
+    clone.removeAttribute('style');
+    clone.removeAttribute('data-sibling-axis');
+    // (pas de setAttribute('xmlns') : XMLSerializer déclare déjà l'espace
+    // de noms SVG, un second xmlns rendrait le fichier invalide)
+    clone.setAttribute('viewBox', [x, y, w, h].join(' '));
+    clone.setAttribute('width', String(w));
+    clone.setAttribute('height', String(h));
+    var cg = clone.querySelector('g');
+    cg.removeAttribute('transform');
+    // états d'interaction : sans objet dans un export
+    clone.querySelectorAll('.mm-active, .mm-dragging, .mm-drop-target').forEach(function (el) {
+      el.classList.remove('mm-active', 'mm-dragging', 'mm-drop-target');
+    });
+    if (background) {
+      var bg = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+      bg.setAttribute('x', String(x));
+      bg.setAttribute('y', String(y));
+      bg.setAttribute('width', String(w));
+      bg.setAttribute('height', String(h));
+      bg.setAttribute('fill', background);
+      clone.insertBefore(bg, clone.firstChild);
+    }
+    return {
+      svg: '<?xml version="1.0" encoding="UTF-8"?>\n' + new XMLSerializer().serializeToString(clone),
+      width: w,
+      height: h,
+    };
+  }
+
+  window.mindmapExport = {
+    // { svg, width, height } ou null si rien n'est dessiné
+    svg: function (selector) { return exportSvgString(selector, null); },
+
+    // PNG (fond blanc, échelle 2 par défaut) -> callback(dataUrl | null)
+    png: function (selector, callback, scale) {
+      var out = exportSvgString(selector, '#ffffff');
+      if (!out) { callback(null); return; }
+      var k = scale || 2;
+      var img = new Image();
+      img.onload = function () {
+        var canvas = document.createElement('canvas');
+        canvas.width = out.width * k;
+        canvas.height = out.height * k;
+        var ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        callback(canvas.toDataURL('image/png'));
+      };
+      img.onerror = function () { callback(null); };
+      // data: (et non blob:) : autorisé par la CSP de la webview (img-src data:)
+      img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(out.svg);
+    },
+  };
+
   window.createMindmapRenderer = function (layout, selector) {
     if (layout === 'map') return mapRenderer(selector);
     if (layout === 'radial') return radialRenderer(selector);

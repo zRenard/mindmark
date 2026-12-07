@@ -92,6 +92,24 @@ export function activate(context: vscode.ExtensionContext) {
           return;
         }
 
+        // Export SVG/PNG : les téléchargements sont bloqués dans une webview,
+        // on propose un emplacement (par défaut à côté du fichier markdown)
+        if (msg.type === 'export' && (msg.format === 'svg' || msg.format === 'png') && typeof msg.data === 'string') {
+          const name = (typeof msg.name === 'string' && msg.name) || 'mindmap';
+          const target = await vscode.window.showSaveDialog({
+            defaultUri: vscode.Uri.joinPath(doc.uri, '..', name + '.' + msg.format),
+            filters: msg.format === 'svg' ? { 'Image SVG': ['svg'] } : { 'Image PNG': ['png'] },
+          });
+          if (!target) return;
+          const bytes =
+            msg.format === 'svg'
+              ? Buffer.from(msg.data, 'utf8')
+              : Buffer.from(msg.data.slice(msg.data.indexOf(',') + 1), 'base64');
+          await vscode.workspace.fs.writeFile(target, bytes);
+          vscode.window.showInformationMessage('Mindmap exportée : ' + vscode.workspace.asRelativePath(target));
+          return;
+        }
+
         if (typeof msg.line !== 'number') return;
 
         // Ctrl/Cmd+clic sur un nœud -> curseur sur le titre

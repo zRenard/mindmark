@@ -86,6 +86,38 @@ test('renderHtml : d3 embarqué, aucun script externe (hors ligne)', () => {
   dom.window.close();
 });
 
+test('export SVG : carte entière, autonome, sans état d\'interaction', () => {
+  const { window, svg } = makeDom();
+  const map = window.createMindmapRenderer('map', '#mindmap');
+  map.setData(result.root, result.jsonOptions);
+  // zoom/déplacement de l'utilisateur et un nœud surligné : sans effet sur l'export
+  svg.querySelector('g').setAttribute('transform', 'translate(123,45) scale(2)');
+  const fileLines = fishboneSrc.split('\n');
+  window.mindmapNavigation.highlight('#mindmap', fileLines.indexOf('## Social') - result.lineOffset);
+
+  const out = window.mindmapExport.svg('#mindmap');
+  // getBBox stubbé : { x: -200, y: -150, width: 400, height: 300 } + marge de 20
+  assert.equal(out.width, 440);
+  assert.equal(out.height, 340);
+  const doc = new window.DOMParser().parseFromString(out.svg, 'image/svg+xml');
+  const root = doc.documentElement;
+  assert.equal(root.namespaceURI, 'http://www.w3.org/2000/svg', 'SVG valide (espace de noms)');
+  assert.ok(out.svg.includes('xmlns="http://www.w3.org/2000/svg"'), 'xmlns déclaré pour un fichier autonome');
+  assert.equal(root.getAttribute('viewBox'), '-220 -170 440 340');
+  assert.equal(root.querySelector('g').getAttribute('transform'), null, 'zoom courant ignoré');
+  assert.equal(root.getAttribute('id'), null);
+  assert.equal(root.querySelectorAll('.mm-active').length, 0, 'pas de surlignage exporté');
+  assert.ok([...root.querySelectorAll('text')].some((t) => t.textContent === 'Environnement'));
+  assert.ok(svg.querySelector('.mm-active'), 'la vue elle-même est intacte');
+  map.destroy();
+
+  // la page générée propose l'export, nom de fichier tiré du titre
+  const html = renderHtml(result);
+  assert.ok(html.includes('id="mm-export"'));
+  assert.ok(html.includes('"title":"Séances manquées"'));
+  assert.ok(html.includes('.replace(/[\\\\/:*?"<>|]+/g'), 'regex du nom de fichier intacte dans la page');
+});
+
 test('parse : direction validée (right par défaut)', () => {
   const withDir = parse('---\nmindmap:\n  direction: left\n---\n# R\n## A\n');
   assert.equal(withDir.jsonOptions.direction, 'left');
