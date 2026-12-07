@@ -19,7 +19,12 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
+      # Pas d'actions/checkout : il initialise un dépôt SHA-1 et ne retrouve
+      # pas les commits de ce dépôt SHA-256. git clone détecte le format.
+      - name: Récupérer le dépôt
+        run: |
+          git clone --depth 1 --branch "$GITHUB_REF_NAME" \
+            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" .
       - uses: actions/setup-node@v4
         with:
           node-version: 22

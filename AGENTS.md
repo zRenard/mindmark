@@ -30,6 +30,10 @@ Conséquences pour le workflow
 - ne pas lui ajouter d'`environment:` GitHub sans renseigner le même nom
   dans la politique ;
 - garder `permissions: id-token: write` sur le job ;
+- ne pas utiliser `actions/checkout` : le dépôt est en SHA-256 et
+  l'action échoue (« couldn't find remote ref ») ; le workflow fait un
+  `git clone --depth 1 --branch "$GITHUB_REF_NAME"` à la place (même
+  contrainte pour tout futur workflow CI) ;
 - la commande est `npx vsce publish --no-dependencies --oidc`
   (`@vscode/vsce` ≥ 4.1.1 du projet ; `--oidc` ne se rabat jamais sur un
   PAT : si l'échange échoue, le job échoue).
