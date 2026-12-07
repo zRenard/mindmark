@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { parse, renderHtml, nodeEdit, NodeEditType } from '@mindmark/core';
 
-const EDIT_TYPES: NodeEditType[] = ['rename', 'addChild', 'addSibling', 'delete', 'move'];
+const EDIT_TYPES: NodeEditType[] = ['rename', 'addChild', 'addSibling', 'delete', 'move', 'style'];
 
 const DEBOUNCE_MS = 300;
 

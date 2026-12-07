@@ -107,6 +107,79 @@ function annotateNotes(node: any, lines: string[]): void {
   (node.children ?? []).forEach((c: any) => annotateNotes(c, lines));
 }
 
+/** Attributs de style par nœud : commentaire `<!-- {...} -->` en fin de titre */
+export interface NodeStyle {
+  /** Couleur de la boîte (héritée par toute la branche), ex. "#f03e3e" */
+  color?: string;
+  /** Branche repliée à l'ouverture */
+  fold?: boolean;
+}
+
+/** Commentaire de style en fin de ligne ou de contenu : groupe 1 = JSON */
+const STYLE_COMMENT = /<!--\s*(\{[^]*?\})\s*-->\s*$/;
+const SAFE_COLOR = /^(#[0-9a-f]{3,8}|[a-z]{3,30}|(?:rgb|hsl)a?\([\d\s.,%]{1,40}\))$/i;
+
+/** JSON du commentaire -> attributs reconnus et valides (le reste est ignoré) */
+function readStyle(json: string): NodeStyle | null {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(json);
+  } catch {
+    return null;
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const style: NodeStyle = {};
+  if (typeof r.color === 'string' && SAFE_COLOR.test(r.color.trim())) style.color = r.color.trim();
+  if (r.fold === true) style.fold = true;
+  return style;
+}
+
+/**
+ * Lit les attributs de style en fin de contenu de chaque nœud
+ * (`## Titre <!-- {"color": "#f03e3e", "fold": true} -->`), les range
+ * dans payload.style et retire le commentaire du contenu affiché.
+ */
+function annotateStyles(node: any): void {
+  if (node && typeof node.content === 'string') {
+    const m = STYLE_COMMENT.exec(node.content);
+    if (m) {
+      const style = readStyle(m[1]);
+      if (style) {
+        node.content = node.content.slice(0, m.index).trimEnd();
+        if (Object.keys(style).length) node.payload = { ...node.payload, style };
+      }
+    }
+  }
+  (node?.children ?? []).forEach(annotateStyles);
+}
+
+/**
+ * Modifie les attributs de style d'une ligne de titre ou d'item de liste.
+ * `patch` est fusionné avec les attributs existants ; une valeur null ou
+ * false retire l'attribut. Sans attribut restant, le commentaire disparaît.
+ * Retourne null si la ligne n'est pas un nœud ou le patch invalide.
+ */
+export function setLineStyle(lineText: string, patch: Record<string, unknown>): string | null {
+  if (!/^\s*(?:#+|[-*+]|\d+[.)])\s/.test(lineText)) return null;
+  const m = STYLE_COMMENT.exec(lineText);
+  const existing = m ? readStyle(m[1]) : null;
+  // un commentaire de fin qui n'est pas un style est laissé intact
+  const base = (m && existing ? lineText.slice(0, m.index) : lineText).trimEnd();
+  const merged: Record<string, unknown> = { ...(existing ?? {}) };
+  for (const [k, v] of Object.entries(patch)) {
+    if (v === null || v === false) delete merged[k];
+    else merged[k] = v;
+  }
+  const style = readStyle(JSON.stringify(merged));
+  // le patch doit produire exactement des attributs valides
+  if (!style || Object.keys(style).length !== Object.keys(merged).length) return null;
+  const entries = Object.entries(style);
+  if (!entries.length) return base;
+  const json = '{' + entries.map(([k, v]) => JSON.stringify(k) + ': ' + JSON.stringify(v)).join(', ') + '}';
+  return base + ' <!-- ' + json + ' -->';
+}
+
 /** Markdown (avec frontmatter optionnel) -> données de mindmap */
 export function parse(source: string): ParseResult {
   const { data, content } = matter(source);
@@ -114,6 +187,7 @@ export function parse(source: string): ParseResult {
 
   const { root } = transformer.transform(deepHeadingsToList(content));
   annotateNotes(root, content.split('\n'));
+  annotateStyles(root);
 
   const jsonOptions: Record<string, unknown> = {};
   if (design.palette) jsonOptions.color = design.palette;
@@ -181,7 +255,7 @@ export interface LineEdit {
   insert: string[];
 }
 
-export type NodeEditType = 'rename' | 'addChild' | 'addSibling' | 'delete' | 'move';
+export type NodeEditType = 'rename' | 'addChild' | 'addSibling' | 'delete' | 'move' | 'style';
 
 /** Où déposer un nœud déplacé, relativement au nœud cible */
 export type MovePosition = 'child' | 'before' | 'after';
@@ -203,6 +277,7 @@ const NEW_NODE_TEXT = 'Nouveau nœud';
  * - addSibling : insère un titre de même niveau après la section
  * - delete : supprime la section entière (titre, corps et sous-sections)
  * - move : déplace la section entière vers `move` (voir moveSection)
+ * - style : `text` = patch JSON des attributs de style (voir setLineStyle)
  * Retourne null si l'action est invalide à cet endroit (pas un titre,
  * frère ou suppression de la racine...).
  */
@@ -218,6 +293,22 @@ export function nodeEdit(
   if (type === 'move') {
     if (!move || typeof move.line !== 'number') return null;
     return moveSection(lines, line, move.line, move.position);
+  }
+
+  if (type === 'style') {
+    if (typeof text !== 'string') return null;
+    let patch: unknown;
+    try {
+      patch = JSON.parse(text);
+    } catch {
+      return null;
+    }
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return null;
+    // les lignes dans un bloc de code ne sont pas des nœuds
+    if (headingDepths(lines)[line] === 0 && /^#+\s/.test(lines[line])) return null;
+    const styled = setLineStyle(lines[line], patch as Record<string, unknown>);
+    if (styled == null || styled === lines[line]) return null;
+    return { start: line, end: line + 1, insert: [styled] };
   }
 
   if (type === 'rename') {
@@ -425,9 +516,19 @@ ${csp}
     all: unset; font: 13px sans-serif; padding: 7px 14px; cursor: pointer;
   }
   .mm-menu button:hover { background: #eaeef2; }
+  /* pastilles de couleur (attribut de style color) */
+  .mm-swatches { display: flex; gap: 6px; padding: 8px 12px; border-top: 1px solid #d0d7de; }
+  .mm-menu button.mm-swatch {
+    width: 16px; height: 16px; padding: 0; border-radius: 50%;
+    box-shadow: inset 0 0 0 1px rgba(0,0,0,0.15);
+  }
+  .mm-menu button.mm-swatch:hover { transform: scale(1.2); }
+  .mm-menu button.mm-swatch-current { box-shadow: 0 0 0 2px #ff9800; }
+  .mm-menu button.mm-swatch-reset { font: 13px/16px sans-serif; text-align: center; }
   @media (prefers-color-scheme: dark) {
     .mm-menu { background: #2d2d2d; color: #d4d4d4; border-color: #454545; }
     .mm-menu button:hover { background: #094771; }
+    .mm-swatches { border-top-color: #454545; }
   }
 </style>
 </head>
@@ -484,8 +585,9 @@ ${RENDERERS_JS}
       sendEdit({ type: 'rename', line: line + lineOffset, text });
     });
     // clic droit -> ajouter un enfant/frère, supprimer la branche
-    window.mindmapNavigation.attachActions('#mindmap', (action, line) => {
-      sendEdit({ type: action, line: line + lineOffset });
+    // (text : patch JSON des attributs pour l'action 'style')
+    window.mindmapNavigation.attachActions('#mindmap', (action, line, text) => {
+      sendEdit({ type: action, line: line + lineOffset, text });
     });
     // glisser-déposer -> déplacement de la branche
     window.mindmapNavigation.attachMoving('#mindmap', (line, target, position) => {

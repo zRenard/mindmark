@@ -55,3 +55,13 @@ il s'affiche en infobulle derrière l'icône 📝.
 ### Double-clic pour renommer
 ### Clic droit pour ajouter ou supprimer
 ### Ctrl+clic pour aller au titre
+
+## Styles
+
+Attributs par nœud en fin de titre : `<!-- {"color": "#e64980", "fold": true} -->`.
+Modifiables aussi depuis le clic droit (pastilles, repli).
+
+### Couleur propre <!-- {"color": "#e64980"} -->
+#### Héritée par la branche
+### Repliée à l'ouverture <!-- {"fold": true} -->
+#### Cachée au départ

@@ -136,6 +136,26 @@ comme fichier dans VSCode s'il existe (sinon avec l'application par défaut
 du système). En mode `serve`/HTML statique, l'icône ouvre l'URL dans un
 nouvel onglet du navigateur.
 
+### Styles par nœud
+
+Un commentaire JSON en fin de titre (ou d'item de liste) personnalise le nœud :
+
+```markdown
+## Urgent <!-- {"color": "#f03e3e"} -->
+## Archives <!-- {"fold": true} -->
+```
+
+- `color` : couleur de la boîte, héritée par toute la branche (un descendant
+  peut la redéfinir). Formats acceptés : `#rgb`, `#rrggbb`, nom CSS (`teal`),
+  `rgb(...)` / `hsl(...)`
+- `fold: true` : branche repliée à l'ouverture (`tree`, `map`, `radial`). Elle
+  reste dépliable au clic ; l'attribut ne s'applique qu'une fois par nœud.
+
+Le commentaire n'apparaît pas dans la vue. Depuis la vue, le **clic droit**
+propose des pastilles de couleur (et `×` pour revenir à la couleur par défaut)
+et « Replier à l'ouverture » : le commentaire est écrit dans le markdown. Le
+renommage le préserve. Un attribut inconnu ou une valeur invalide est ignoré.
+
 ### Notes
 
 Le texte libre écrit sous un titre ne crée pas de nœud (seuls les `#` font
@@ -174,8 +194,8 @@ qui les définissent.
 - **v1 (actuelle)** : visualisation — CLI + aperçu VSCode live
 - **v2 (en cours)** : édition bidirectionnelle depuis la vue — renommage au
   double-clic ✓, ajout/suppression de nœuds au clic droit ✓, déplacement par
-  glisser-déposer ✓, export PNG/SVG ✓ ; à venir : attributs de style par nœud
-  (`<!-- {...} -->`), publication Marketplace
+  glisser-déposer ✓, export PNG/SVG ✓, attributs de style par nœud ✓ ;
+  à venir : publication Marketplace
 
 ## Licence
 

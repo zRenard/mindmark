@@ -817,6 +817,119 @@ test('glisser-déposer : position selon la zone, clic suivant neutralisé', () =
   map.destroy();
 });
 
+test('styles par nœud : lecture du commentaire <!-- {...} -->', () => {
+  const r = parse([
+    '# R',
+    '## A <!-- {"color": "#f03e3e", "fold": true} -->',
+    '### A1',
+    '## B <!-- {"color": "red; x", "fold": "oui", "autre": 1} -->',
+    '## C <!-- pas du JSON -->',
+    '- item <!-- {"color": "rgb(1, 2, 3)"} -->',
+    '####### profond <!-- {"color": "teal"} -->',
+  ].join('\n'));
+  const flat = [];
+  (function walk(n) { flat.push(n); (n.children || []).forEach(walk); })(r.root);
+  const node = (label) => flat.find((n) => String(n.content).startsWith(label));
+
+  assert.equal(node('A').content, 'A', 'commentaire retiré du texte affiché');
+  assert.deepEqual(node('A').payload.style, { color: '#f03e3e', fold: true });
+  assert.equal(node('B').content, 'B');
+  assert.equal(node('B').payload.style, undefined, 'valeurs invalides ignorées');
+  assert.ok(String(node('C').content).includes('pas du JSON'), 'commentaire ordinaire intact');
+  assert.deepEqual(node('item').payload.style, { color: 'rgb(1, 2, 3)' }, 'items de liste');
+  assert.deepEqual(node('profond').payload.style, { color: 'teal' }, 'au-delà de h6');
+});
+
+test('styles par nœud : écriture (setLineStyle, nodeEdit style)', () => {
+  const { setLineStyle } = require('@mindmark/core');
+  assert.equal(setLineStyle('## A', { color: '#f00' }), '## A <!-- {"color": "#f00"} -->');
+  assert.equal(
+    setLineStyle('## A <!-- {"color": "#f00"} -->', { fold: true }),
+    '## A <!-- {"color": "#f00", "fold": true} -->',
+    'fusion avec l\'existant'
+  );
+  assert.equal(setLineStyle('## A <!-- {"color": "#f00", "fold": true} -->', { color: null }), '## A <!-- {"fold": true} -->');
+  assert.equal(setLineStyle('## A <!-- {"fold": true} -->', { fold: null }), '## A', 'plus d\'attribut : commentaire retiré');
+  assert.equal(setLineStyle('- item', { color: 'teal' }), '- item <!-- {"color": "teal"} -->');
+  assert.equal(setLineStyle('## A', { color: 'red; x' }), null, 'couleur invalide refusée');
+  assert.equal(setLineStyle('## A', { inconnu: 1 }), null, 'attribut inconnu refusé');
+  assert.equal(setLineStyle('du texte', { color: '#f00' }), null, 'pas un nœud');
+  // le renommage préserve le style
+  assert.equal(renameLine('## A <!-- {"color": "#f00"} -->', 'Z'), '## Z <!-- {"color": "#f00"} -->');
+
+  const lines = ['# R', '## A', '```', '# code', '```'];
+  assert.deepEqual(nodeEdit(lines, 'style', 1, '{"color":"#f00"}').insert, ['## A <!-- {"color": "#f00"} -->']);
+  assert.equal(nodeEdit(lines, 'style', 1, 'pas du json'), null);
+  assert.equal(nodeEdit(lines, 'style', 1, '{"color":null}'), null, 'sans effet : aucune édition');
+  assert.equal(nodeEdit(lines, 'style', 3, '{"color":"#f00"}'), null, 'ligne dans un bloc de code');
+});
+
+test('styles par nœud : couleur héritée et repli à l\'ouverture (4 layouts)', () => {
+  const src = [
+    '# R',
+    '## A <!-- {"color": "#123456"} -->', '### A1', '#### A1a <!-- {"color": "#abcdef"} -->',
+    '## B <!-- {"fold": true} -->', '### B1',
+  ].join('\n');
+  const r = parse(src);
+  for (const layout of ['tree', 'map', 'radial', 'fishbone']) {
+    const { window, svg } = makeDom();
+    const view = window.createMindmapRenderer(layout, '#mindmap');
+    view.setData(r.root, r.jsonOptions);
+    const fillOf = (label) => {
+      const t = [...svg.querySelectorAll('text')].find((n) => n.textContent === label);
+      return t && t.parentNode.querySelector('rect').getAttribute('fill');
+    };
+    assert.equal(fillOf('A'), '#123456', layout + ' : couleur propre');
+    assert.equal(fillOf('A1'), '#123456', layout + ' : héritée par la branche');
+    assert.equal(fillOf('A1a'), '#abcdef', layout + ' : redéfinie plus bas');
+    if (layout !== 'fishbone') {
+      assert.ok(!textsOf(svg).includes('B1'), layout + ' : B replié à l\'ouverture');
+      view.setData(r.root, r.jsonOptions);
+      assert.ok(!textsOf(svg).includes('B1'), layout + ' : toujours replié après mise à jour');
+      const b = [...svg.querySelectorAll('text')].find((n) => n.textContent === 'B');
+      b.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+      assert.ok(textsOf(svg).includes('B1'), layout + ' : dépliable au clic');
+      view.setData(r.root, r.jsonOptions);
+      assert.ok(textsOf(svg).includes('B1'), layout + ' : reste déplié (fold appliqué une fois)');
+    }
+    view.destroy();
+  }
+});
+
+test('styles par nœud : pastilles et repli depuis le menu contextuel', () => {
+  const r = parse(['# R', '## A <!-- {"color": "#f03e3e"} -->', '### A1', '## B'].join('\n'));
+  const { window, svg } = makeDom();
+  const map = window.createMindmapRenderer('map', '#mindmap');
+  map.setData(r.root, r.jsonOptions);
+  const actions = [];
+  window.mindmapNavigation.attachActions('#mindmap', (action, line, text) => actions.push({ action, line, text }));
+  const contextOn = (label) => [...svg.querySelectorAll('text')].find((n) => n.textContent === label)
+    .dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true }));
+
+  contextOn('A');
+  let menu = window.document.querySelector('.mm-menu');
+  const swatches = [...menu.querySelectorAll('.mm-swatch')];
+  assert.equal(swatches.length, 9, '8 couleurs + retour à la couleur par défaut');
+  assert.equal(menu.querySelector('.mm-swatch-current').title, '#f03e3e', 'couleur actuelle marquée');
+  swatches.find((s) => s.title === '#37b24d').click();
+  assert.deepEqual(actions.pop(), { action: 'style', line: 1, text: '{"color":"#37b24d"}' });
+
+  contextOn('A');
+  window.document.querySelector('.mm-swatch-reset').click();
+  assert.deepEqual(actions.pop(), { action: 'style', line: 1, text: '{"color":null}' });
+
+  contextOn('A');
+  [...window.document.querySelectorAll('.mm-menu > button')].find((b) => b.textContent === "Replier à l'ouverture").click();
+  assert.deepEqual(actions.pop(), { action: 'style', line: 1, text: '{"fold":true}' });
+
+  // B : pas de couleur propre (pas de pastille ×), pas d'enfant (pas de repli)
+  contextOn('B');
+  menu = window.document.querySelector('.mm-menu');
+  assert.equal(menu.querySelector('.mm-swatch-reset'), null);
+  assert.ok(![...menu.querySelectorAll(':scope > button')].some((b) => b.textContent.includes('Replier')));
+  map.destroy();
+});
+
 test('édition : clic droit ouvre le menu, actions émises', () => {
   const { window, svg } = makeDom();
   const map = window.createMindmapRenderer('map', '#mindmap');
@@ -834,10 +947,10 @@ test('édition : clic droit ouvre le menu, actions émises', () => {
   contextOn('Environnement');
   let menu = window.document.querySelector('.mm-menu');
   assert.ok(menu, 'menu affiché');
-  let buttons = [...menu.querySelectorAll('button')];
+  let buttons = [...menu.querySelectorAll(':scope > button')];
   assert.deepEqual(
     buttons.map((b) => b.textContent),
-    ['Ajouter un nœud enfant', 'Ajouter un nœud frère', 'Supprimer la branche']
+    ['Ajouter un nœud enfant', 'Ajouter un nœud frère', 'Supprimer la branche', "Replier à l'ouverture"]
   );
   buttons.find((b) => b.textContent === 'Supprimer la branche').click();
   assert.equal(window.document.querySelector('.mm-menu'), null, 'menu refermé');
@@ -849,7 +962,7 @@ test('édition : clic droit ouvre le menu, actions émises', () => {
   // racine : seulement "ajouter un enfant"
   contextOn('Séances manquées');
   menu = window.document.querySelector('.mm-menu');
-  buttons = [...menu.querySelectorAll('button')];
+  buttons = [...menu.querySelectorAll(':scope > button')];
   assert.deepEqual(buttons.map((b) => b.textContent), ['Ajouter un nœud enfant'], 'racine protégée');
   buttons[0].click();
   assert.equal(actions[1].action, 'addChild');

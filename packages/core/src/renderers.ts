@@ -57,6 +57,28 @@ export const RENDERERS_JS: string = String.raw`
     return n && n.payload && n.payload.notes ? n.payload.notes : null;
   }
 
+  // Attributs de style du nœud (commentaire <!-- {...} --> en fin de
+  // titre, lus par parse() dans payload.style) : { color?, fold? }
+  function styleOf(datum) {
+    var n = datum && datum.payload ? datum : datum && datum.data ? datum.data : null;
+    return (n && n.payload && n.payload.style) || {};
+  }
+
+  // Couleurs proposées dans le menu contextuel pour l'attribut color
+  var STYLE_COLORS = ['#4c6ef5', '#37b24d', '#f59f00', '#f03e3e', '#7048e8', '#0ca678', '#e64980', '#868e96'];
+
+  // Couleur de la boîte d'un nœud d3.hierarchy (parents traités avant les
+  // enfants) : couleur propre (attribut color), sinon racine neutre, palette
+  // pour le niveau 1, couleur du parent au-delà. Une couleur propre est
+  // donc héritée par toute sa branche.
+  function fillFor(d, palette) {
+    var own = styleOf(d).color;
+    if (own) return own;
+    if (d.depth === 0) return ROOT_FILL;
+    if (d.depth === 1) return palette[d.parent.children.indexOf(d) % palette.length];
+    return d.parent.fill;
+  }
+
   var LINK_ICON = '🔗'; // 🔗 : le titre contient un lien markdown [texte](url)
 
   // Premier lien du contenu HTML du nœud (markmap convertit déjà
@@ -128,13 +150,22 @@ export const RENDERERS_JS: string = String.raw`
 
   // Applique expandLevel du frontmatter (premier rendu), puis masque
   // les sous-arbres repliés avant le calcul de la disposition
-  function applyFolds(all, folded, jsonOptions, isFirst) {
+  // Attribut de style "fold": true -> nœud replié. Appliqué une seule fois
+  // par nœud (foldSeen) : l'utilisateur peut ensuite le déplier, et un
+  // attribut ajouté pendant l'édition live prend effet immédiatement.
+  function applyFolds(all, folded, jsonOptions, isFirst, foldSeen) {
     if (isFirst && jsonOptions && jsonOptions.initialExpandLevel != null) {
       var lvl = jsonOptions.initialExpandLevel;
       all.forEach(function (d) {
         if (d.depth >= lvl && d.children) folded[d.key] = true;
       });
     }
+    all.forEach(function (d) {
+      var wantsFold = !!styleOf(d).fold;
+      if (wantsFold && !foldSeen[d.key] && d.children && d.depth > 0) folded[d.key] = true;
+      if (wantsFold) foldSeen[d.key] = true;
+      else delete foldSeen[d.key];
+    });
     all.forEach(function (d) {
       if (folded[d.key]) d.children = undefined;
     });
@@ -156,6 +187,7 @@ export const RENDERERS_JS: string = String.raw`
     var zoom = makeZoomable(svg, g);
     var first = true;
     var folded = {};
+    var foldSeen = {}; // nœuds dont l'attribut fold a déjà été appliqué
     var last = null;
 
     var ROW = 38;      // pas fixe entre deux frères en horizontal (right/left)
@@ -173,19 +205,17 @@ export const RENDERERS_JS: string = String.raw`
       var h = d3.hierarchy(last.root, function (d) { return d.children; });
       var all = h.descendants();
       assignKeys(all);
-      applyFolds(all, folded, last.jsonOptions, first);
+      applyFolds(all, folded, last.jsonOptions, first, foldSeen);
 
       // dimensions des boîtes et couleur par branche de niveau 1
       h.each(function (d) {
         d.label = stripHtml(d.data.content);
         d.w = Math.ceil(textWidth(d.label, fontForDepth(d.depth))) + 2 * PAD_X;
         d.h = boxHForDepth(d.depth);
-        if (d.depth === 0) d.colorIndex = -1;
-        else if (d.depth === 1) d.colorIndex = d.parent.children.indexOf(d);
-        else d.colorIndex = d.parent.colorIndex;
+        d.fill = fillFor(d, palette);
       });
       function fillOf(d) {
-        return d.colorIndex < 0 ? ROOT_FILL : palette[d.colorIndex % palette.length];
+        return d.fill;
       }
       function hasKids(d) {
         return !!(d.data.children && d.data.children.length);
@@ -363,6 +393,7 @@ export const RENDERERS_JS: string = String.raw`
     var zoom = makeZoomable(svg, g);
     var first = true;
     var folded = {}; // clés des nœuds repliés
+    var foldSeen = {}; // nœuds dont l'attribut fold a déjà été appliqué
     var last = null; // dernières données reçues, pour re-rendre au clic
 
     function render() {
@@ -370,18 +401,16 @@ export const RENDERERS_JS: string = String.raw`
       var h = d3.hierarchy(last.root, function (d) { return d.children; });
       var all = h.descendants();
       assignKeys(all);
-      applyFolds(all, folded, last.jsonOptions, first);
+      applyFolds(all, folded, last.jsonOptions, first, foldSeen);
 
       h.each(function (d) {
         d.label = stripHtml(d.data.content);
         d.w = Math.ceil(textWidth(d.label, fontForDepth(d.depth))) + 2 * PAD_X;
         d.h = boxHForDepth(d.depth);
-        if (d.depth === 0) d.colorIndex = -1;
-        else if (d.depth === 1) d.colorIndex = d.parent.children.indexOf(d);
-        else d.colorIndex = d.parent.colorIndex;
+        d.fill = fillFor(d, palette);
       });
       function fillOf(d) {
-        return d.colorIndex < 0 ? ROOT_FILL : palette[d.colorIndex % palette.length];
+        return d.fill;
       }
       function hasKids(d) {
         return !!(d.data.children && d.data.children.length);
@@ -521,6 +550,7 @@ export const RENDERERS_JS: string = String.raw`
     var zoom = makeZoomable(svg, g);
     var first = true;
     var folded = {};
+    var foldSeen = {}; // nœuds dont l'attribut fold a déjà été appliqué
     var last = null;
 
     var GAP_X = 44; // espace horizontal entre un nœud et ses enfants
@@ -531,19 +561,17 @@ export const RENDERERS_JS: string = String.raw`
       var h = d3.hierarchy(last.root, function (d) { return d.children; });
       var all = h.descendants();
       assignKeys(all);
-      applyFolds(all, folded, last.jsonOptions, first);
+      applyFolds(all, folded, last.jsonOptions, first, foldSeen);
 
       // dimensions des boîtes et couleur par branche de niveau 1
       h.each(function (d) {
         d.label = stripHtml(d.data.content);
         d.w = Math.ceil(textWidth(d.label, fontForDepth(d.depth))) + 2 * PAD_X;
         d.h = boxHForDepth(d.depth);
-        if (d.depth === 0) d.colorIndex = -1;
-        else if (d.depth === 1) d.colorIndex = d.parent.children.indexOf(d);
-        else d.colorIndex = d.parent.colorIndex;
+        d.fill = fillFor(d, palette);
       });
       function fillOf(d) {
-        return d.colorIndex < 0 ? ROOT_FILL : palette[d.colorIndex % palette.length];
+        return d.fill;
       }
       function hasKids(d) {
         return !!(d.data.children && d.data.children.length);
@@ -771,7 +799,7 @@ export const RENDERERS_JS: string = String.raw`
               (linkOf(cat) ? ' ' + LINK_ICON : ''),
             notes: noteOf(cat),
             link: linkOf(cat),
-            color: palette[i % palette.length],
+            color: styleOf(cat).color || palette[i % palette.length],
             side: i % 2 === 0 ? -1 : 1, // -1 : au-dessus de la colonne
             pair: Math.floor(i / 2),
             leaves: leaves,
@@ -809,6 +837,7 @@ export const RENDERERS_JS: string = String.raw`
           .attr('fill', '#999999');
 
         // tête : le sujet, en boîte colorée comme la racine des autres layouts
+        var rootFill = styleOf(root).color || ROOT_FILL;
         var rootW = textWidth(titleDisplay, FONT_ROOT) + 2 * PAD_X;
         var rootH = boxHForDepth(0);
         // chaque nœud (boîte + texte) dans un <g> portant son nœud markmap :
@@ -817,12 +846,12 @@ export const RENDERERS_JS: string = String.raw`
         rootG.append('rect')
           .attr('x', headX + 10).attr('y', -rootH / 2)
           .attr('width', rootW).attr('height', rootH).attr('rx', 10)
-          .attr('fill', ROOT_FILL);
+          .attr('fill', rootFill);
         var titleText = rootG.append('text')
           .attr('x', headX + 10 + rootW / 2).attr('y', 0)
           .attr('dy', '0.33em').attr('text-anchor', 'middle')
           .attr('font-family', 'sans-serif').attr('font-size', 15).attr('font-weight', 600)
-          .attr('fill', textColorFor(ROOT_FILL))
+          .attr('fill', textColorFor(rootFill))
           .text(titleDisplay);
         if (titleLink) {
           titleText.style('cursor', 'pointer')
@@ -873,22 +902,23 @@ export const RENDERERS_JS: string = String.raw`
             var leafH = boxHForDepth(2);
             var lineEnd = bx - 6; // où le trait rencontre la boîte
             var boxLeft = lineEnd - leafW;
+            var leafColor = styleOf(lf.node).color || c.color;
 
             cg.append('line')
               .attr('x1', bx).attr('y1', by)
               .attr('x2', lineEnd).attr('y2', by)
-              .attr('stroke', c.color).attr('stroke-width', 1.3).attr('stroke-opacity', 0.85);
+              .attr('stroke', leafColor).attr('stroke-width', 1.3).attr('stroke-opacity', 0.85);
 
             var leafG = cg.append('g').datum(lf.node);
             leafG.append('rect')
               .attr('x', boxLeft).attr('y', by - leafH / 2)
               .attr('width', leafW).attr('height', leafH).attr('rx', 6)
-              .attr('fill', c.color);
+              .attr('fill', leafColor);
             var leafText = leafG.append('text')
               .attr('x', boxLeft + leafW / 2).attr('y', by)
               .attr('dy', '0.33em').attr('text-anchor', 'middle')
               .attr('font-family', 'sans-serif').attr('font-size', 12)
-              .attr('fill', textColor)
+              .attr('fill', textColorFor(leafColor))
               .text(lf.label);
             if (lf.notes) leafText.append('title').text(lf.notes);
             if (lf.link) {
@@ -901,16 +931,17 @@ export const RENDERERS_JS: string = String.raw`
               var subW = Math.ceil(textWidth(sub.label, FONT_SUB)) + 2 * PAD_X;
               var subCy = by + s * (20 + j * SUB_DY);
               var subLeft = lineEnd - subW;
+              var subColor = styleOf(sub.node).color || leafColor;
               var subG = cg.append('g').datum(sub.node);
               subG.append('rect')
                 .attr('x', subLeft).attr('y', subCy - SUB_H / 2)
                 .attr('width', subW).attr('height', SUB_H).attr('rx', 5)
-                .attr('fill', c.color).attr('fill-opacity', 0.6);
+                .attr('fill', subColor).attr('fill-opacity', 0.6);
               var subText = subG.append('text')
                 .attr('x', subLeft + subW / 2).attr('y', subCy)
                 .attr('dy', '0.32em').attr('text-anchor', 'middle')
                 .attr('font-family', 'sans-serif').attr('font-size', 11)
-                .attr('fill', textColor)
+                .attr('fill', textColorFor(subColor))
                 .text(sub.label);
               if (sub.link) {
                 subText.style('cursor', 'pointer')
@@ -1053,6 +1084,15 @@ export const RENDERERS_JS: string = String.raw`
           items.push(['Supprimer la branche', 'delete']);
         }
 
+        // attributs de style (commentaire <!-- {...} --> du titre) :
+        // repli à l'ouverture pour les nœuds qui ont des enfants
+        var style = styleOf(hit.datum);
+        if (!isRoot && n.children && n.children.length) {
+          items.push(style.fold
+            ? ['Ne plus replier à l\'ouverture', 'style', '{"fold":null}']
+            : ['Replier à l\'ouverture', 'style', '{"fold":true}']);
+        }
+
         var menu = document.createElement('div');
         menu.className = 'mm-menu';
         items.forEach(function (it) {
@@ -1061,10 +1101,29 @@ export const RENDERERS_JS: string = String.raw`
           b.textContent = it[0];
           b.addEventListener('click', function () {
             closeMenu();
-            onAction(it[1], hit.lines[0]);
+            onAction(it[1], hit.lines[0], it[2]);
           });
           menu.appendChild(b);
         });
+
+        // couleur du nœud (héritée par sa branche) : pastilles + défaut
+        var swatches = document.createElement('div');
+        swatches.className = 'mm-swatches';
+        STYLE_COLORS.concat(style.color ? [null] : []).forEach(function (color) {
+          var sw = document.createElement('button');
+          sw.type = 'button';
+          sw.className = 'mm-swatch' + (color === null ? ' mm-swatch-reset' : '') +
+            (color && color === style.color ? ' mm-swatch-current' : '');
+          sw.title = color === null ? 'Couleur par défaut' : color;
+          if (color === null) sw.textContent = '×';
+          else sw.style.background = color;
+          sw.addEventListener('click', function () {
+            closeMenu();
+            onAction('style', hit.lines[0], JSON.stringify({ color: color }));
+          });
+          swatches.appendChild(sw);
+        });
+        menu.appendChild(swatches);
         menu.style.left = e.clientX + 'px';
         menu.style.top = e.clientY + 'px';
         document.body.appendChild(menu);
