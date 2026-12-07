@@ -96,8 +96,19 @@ code --install-extension packages/vscode-extension/mindmark-0.1.0.vsix   # essai
 Le paquet contient le bundle minifié (`vscode:prepublish`), l'icône, le
 README et le CHANGELOG propres à l'extension
 ([packages/vscode-extension/](packages/vscode-extension/)). Publication sur
-le Marketplace (éditeur `zrenard`, jeton d'accès Azure DevOps requis) :
-`npx vsce login zrenard` puis `npx vsce publish` depuis ce dossier.
+le Marketplace (éditeur `zrenard`) par GitHub Actions, sans jeton stocké
+(Trusted Publishing OIDC, workflow
+[.github/workflows/publish.yml](.github/workflows/publish.yml)) : monter la
+version dans `packages/vscode-extension/package.json` et le CHANGELOG, puis
+pousser le tag correspondant :
+
+```bash
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+Le workflow vérifie que le tag égale la version, construit, teste, puis
+publie (`vsce publish --oidc`). Il peut aussi être lancé à la main depuis
+l'onglet Actions.
 
 ## Métadonnées de design (frontmatter)
 

@@ -1,0 +1,43 @@
+# Publication de l'extension sur le Visual Studio Marketplace.
+# Authentification par Trusted Publishing (OIDC) : aucun jeton stocké.
+# La politique du publisher zrenard autorise ce fichier (publish.yml),
+# sans environnement GitHub : ne pas en ajouter sans mettre la politique à jour.
+#
+# Déclenchement : pousser un tag vX.Y.Z égal à la version de
+# packages/vscode-extension/package.json, ou lancer à la main (Actions).
+name: Publish
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+
+      - name: Vérifier que le tag correspond à la version
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(node -p "require('./packages/vscode-extension/package.json').version")
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME différent de la version v$version"
+            exit 1
+          fi
+
+      # build complet (core, cli, extension) puis tests
+      - run: npm test
+
+      - name: Publier
+        working-directory: packages/vscode-extension
+        run: npx vsce publish --no-dependencies --oidc
