@@ -4,3 +4,5 @@ esbuild.mjs
 .vscode/**
 node_modules/**
 **/*.map
+images/icon.svg
+images/screenshot.png

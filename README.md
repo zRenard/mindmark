@@ -84,6 +84,19 @@ repliées le restent.
 L'édition fonctionne aussi dans le navigateur en mode `serve` (le fichier est
 réécrit) ; seul le HTML statique de `render` n'est pas éditable.
 
+### Paquet `.vsix` et publication
+
+```bash
+npm run package -w mindmark   # -> packages/vscode-extension/mindmark-<version>.vsix
+code --install-extension packages/vscode-extension/mindmark-0.1.0.vsix   # essai local
+```
+
+Le paquet contient le bundle minifié (`vscode:prepublish`), l'icône, le
+README et le CHANGELOG propres à l'extension
+([packages/vscode-extension/](packages/vscode-extension/)). Publication sur
+le Marketplace (éditeur `zrenard`, jeton d'accès Azure DevOps requis) :
+`npx vsce login zrenard` puis `npx vsce publish` depuis ce dossier.
+
 ## Métadonnées de design (frontmatter)
 
 ```yaml

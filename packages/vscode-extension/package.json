@@ -1,16 +1,39 @@
 {
   "name": "mindmark",
   "displayName": "Mindmark",
-  "description": "Apercu mindmap en direct pour les fichiers markdown",
+  "description": "Vue mindmap en direct de vos fichiers markdown, éditable depuis la carte : renommer, ajouter, déplacer, colorer, exporter en PNG/SVG.",
   "version": "0.1.0",
   "license": "MIT",
-  "repository": { "type": "git", "url": "https://github.com/zRenard/mindmark.git" },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/zRenard/mindmark.git"
+  },
+  "homepage": "https://github.com/zRenard/mindmark#readme",
+  "bugs": {
+    "url": "https://github.com/zRenard/mindmark/issues"
+  },
   "publisher": "zrenard",
-  "private": true,
+  "icon": "images/icon.png",
+  "galleryBanner": {
+    "color": "#1a2240",
+    "theme": "dark"
+  },
+  "keywords": [
+    "markdown",
+    "mindmap",
+    "mind map",
+    "carte mentale",
+    "fishbone",
+    "ishikawa",
+    "diagram"
+  ],
   "engines": {
     "vscode": "^1.90.0"
   },
-  "categories": ["Visualization"],
+  "categories": [
+    "Visualization",
+    "Other"
+  ],
   "activationEvents": [],
   "main": "./dist/extension.js",
   "contributes": {
@@ -42,7 +65,8 @@
   "scripts": {
     "build": "node esbuild.mjs",
     "watch": "node esbuild.mjs --watch",
-    "vscode:prepublish": "node esbuild.mjs --production"
+    "vscode:prepublish": "node esbuild.mjs --production",
+    "package": "vsce package --no-dependencies"
   },
   "dependencies": {
     "@mindmark/core": "*"
@@ -50,6 +74,7 @@
   "devDependencies": {
     "@types/node": "^20.14.0",
     "@types/vscode": "^1.90.0",
+    "@vscode/vsce": "^4.1.1",
     "esbuild": "^0.23.0",
     "typescript": "^5.5.0"
   }
