@@ -39,6 +39,12 @@ Conséquences pour le workflow
   l'action échoue (« couldn't find remote ref ») ; le workflow fait un
   `git clone --depth 1 --branch "$GITHUB_REF_NAME"` à la place (même
   contrainte pour tout futur workflow CI) ;
+- `actions/setup-node@v7` (Node 24) : les versions ≤ v4 tournent sous
+  Node 20, déprécié sur les runners GitHub (avertissement à chaque run).
+  Avant de monter de version majeure, lire les « Breaking Changes » des
+  notes de version (`gh api repos/actions/setup-node/releases/latest`) ;
+  le workflow déclare `cache: npm` explicitement (le cache automatique
+  est limité à npm depuis la v6) ;
 - la commande est `npx vsce publish --no-dependencies --oidc`
   (`@vscode/vsce` ≥ 4.1.1 du projet ; `--oidc` ne se rabat jamais sur un
   PAT : si l'échange échoue, le job échoue).
