@@ -50,7 +50,8 @@ Navigation et édition entre l'éditeur et la vue :
   orange dans la vue (le titre de la section courante, ou le plus proche au-dessus)
 - **double-clic sur un nœud → renommage** : un champ s'ouvre sur place,
   `Entrée` valide (le titre est réécrit dans le markdown), `Échap` annule
-- **clic droit sur un nœud → menu d'actions** : ajouter un nœud enfant,
+- **clic droit sur un nœud → menu d'actions** : renommer (même champ que le
+  double-clic), ajouter un nœud enfant,
   ajouter un nœud frère, supprimer la branche (titre, corps et sous-sections).
   La racine est protégée : on ne peut ni la supprimer ni lui donner un frère.
   Après un ajout dans VSCode, le texte du nouveau nœud est sélectionné dans

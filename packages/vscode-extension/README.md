@@ -18,7 +18,7 @@ aussi. Le texte libre sous un titre s'affiche en infobulle (icône 📝).
 | Geste | Effet dans le markdown |
 | --- | --- |
 | Double-clic sur un nœud | Renomme le titre |
-| Clic droit | Ajouter un enfant / un frère, supprimer la branche, couleur, repli à l'ouverture |
+| Clic droit | Renommer, ajouter un enfant / un frère, supprimer la branche, couleur, repli à l'ouverture |
 | Glisser-déposer un nœud | Déplace la branche entière (niveaux `#` réajustés) |
 | `Ctrl+clic` sur un nœud | Place le curseur sur le titre correspondant |
 

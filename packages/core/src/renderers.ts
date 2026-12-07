@@ -1063,6 +1063,60 @@ export const RENDERERS_JS: string = String.raw`
     return (div.textContent || '').trim();
   }
 
+  // Élément <g> actuel du nœud dont le titre est à la ligne line (la carte a pu
+  // être redessinée depuis : pliage, mise à jour live)
+  function currentElementFor(svgEl, line) {
+    var found = null;
+    svgEl.querySelectorAll('g').forEach(function (el) {
+      var l = nodeLines(el.__data__);
+      if (!found && l && l[0] === line && el.querySelector('rect')) found = el;
+    });
+    return found;
+  }
+
+  // Champ de renommage par-dessus le nœud, puis onRename(ligne du titre,
+  // nouveau texte). Entrée/clic ailleurs valide, Échap annule. Utilisé par
+  // le double-clic et par « Renommer » du menu contextuel.
+  var renameHandler = null; // posé par attachEditing
+  function openRename(hit, onRename) {
+    var prev = document.querySelector('.mm-edit');
+    if (prev) prev.remove();
+
+    var initial = labelOf(hit.datum);
+    var rect = hit.el.getBoundingClientRect();
+    var input = document.createElement('input');
+    input.className = 'mm-edit';
+    input.type = 'text';
+    input.value = initial;
+    input.style.position = 'fixed';
+    input.style.left = Math.max(4, rect.left - 2) + 'px';
+    input.style.top = Math.max(4, rect.top + rect.height / 2 - 15) + 'px';
+    input.style.width = Math.max(160, rect.width + 24) + 'px';
+    input.style.font = '13px sans-serif';
+    input.style.padding = '5px 8px';
+    input.style.border = '2px solid #ff9800';
+    input.style.borderRadius = '6px';
+    input.style.zIndex = '10';
+
+    var done = false;
+    function commit() {
+      if (done) return;
+      done = true;
+      var v = input.value.trim();
+      input.remove();
+      if (v && v !== initial) onRename(hit.lines[0], v);
+    }
+    input.addEventListener('keydown', function (ke) {
+      ke.stopPropagation();
+      if (ke.key === 'Enter') commit();
+      else if (ke.key === 'Escape') { done = true; input.remove(); }
+    });
+    input.addEventListener('blur', commit);
+    document.body.appendChild(input);
+    input.focus();
+    input.select();
+  }
+
   window.mindmapNavigation = {
     // Ctrl/Cmd + clic sur un nœud -> onReveal(ligne de son titre).
     // Phase capture : passe avant les gestionnaires de pliage.
@@ -1091,19 +1145,12 @@ export const RENDERERS_JS: string = String.raw`
         var h = findNode(e.target);
         firstDown = h ? { line: h.lines[0], time: Date.now() } : null;
       }, true);
-      function currentElementFor(line) {
-        var found = null;
-        svgEl.querySelectorAll('g').forEach(function (el) {
-          var l = nodeLines(el.__data__);
-          if (!found && l && l[0] === line && el.querySelector('rect')) found = el;
-        });
-        return found;
-      }
+      renameHandler = onRename;
 
       svgEl.addEventListener('dblclick', function (e) {
         var hit = findNode(e.target);
         if (firstDown && Date.now() - firstDown.time < 1500 && (!hit || hit.lines[0] !== firstDown.line)) {
-          var el = currentElementFor(firstDown.line);
+          var el = currentElementFor(svgEl, firstDown.line);
           if (el) hit = { el: el, lines: nodeLines(el.__data__), datum: el.__data__ };
         }
         firstDown = null;
@@ -1111,48 +1158,14 @@ export const RENDERERS_JS: string = String.raw`
         e.preventDefault();
         e.stopPropagation();
 
-        var prev = document.querySelector('.mm-edit');
-        if (prev) prev.remove();
-
-        var initial = labelOf(hit.datum);
-        var rect = hit.el.getBoundingClientRect();
-        var input = document.createElement('input');
-        input.className = 'mm-edit';
-        input.type = 'text';
-        input.value = initial;
-        input.style.position = 'fixed';
-        input.style.left = Math.max(4, rect.left - 2) + 'px';
-        input.style.top = Math.max(4, rect.top + rect.height / 2 - 15) + 'px';
-        input.style.width = Math.max(160, rect.width + 24) + 'px';
-        input.style.font = '13px sans-serif';
-        input.style.padding = '5px 8px';
-        input.style.border = '2px solid #ff9800';
-        input.style.borderRadius = '6px';
-        input.style.zIndex = '10';
-
-        var done = false;
-        function commit() {
-          if (done) return;
-          done = true;
-          var v = input.value.trim();
-          input.remove();
-          if (v && v !== initial) onRename(hit.lines[0], v);
-        }
-        input.addEventListener('keydown', function (ke) {
-          ke.stopPropagation();
-          if (ke.key === 'Enter') commit();
-          else if (ke.key === 'Escape') { done = true; input.remove(); }
-        });
-        input.addEventListener('blur', commit);
-        document.body.appendChild(input);
-        input.focus();
-        input.select();
+        openRename(hit, onRename);
       }, true);
     },
 
     // Clic droit sur un nœud -> menu d'actions (ajouter un enfant/frère,
     // supprimer la branche), puis onAction(action, ligne du titre)
     attachActions: function (selector, onAction) {
+      var svgEl = document.querySelector(selector);
       function closeMenu() {
         var open = document.querySelector('.mm-menu');
         if (open) open.remove();
@@ -1166,7 +1179,9 @@ export const RENDERERS_JS: string = String.raw`
 
         var n = hit.datum.payload ? hit.datum : hit.datum.data;
         var isRoot = n.payload && n.payload.tag === 'h1';
-        var items = [['Ajouter un nœud enfant', 'addChild']];
+        var items = [];
+        if (renameHandler) items.push(['Renommer', 'rename']);
+        items.push(['Ajouter un nœud enfant', 'addChild']);
         if (!isRoot) {
           items.push(['Ajouter un nœud frère', 'addSibling']);
           items.push(['Supprimer la branche', 'delete']);
@@ -1189,6 +1204,12 @@ export const RENDERERS_JS: string = String.raw`
           b.textContent = it[0];
           b.addEventListener('click', function () {
             closeMenu();
+            if (it[1] === 'rename') {
+              // champ ouvert sur l'élément actuel du nœud (carte peut-être redessinée)
+              var el = currentElementFor(svgEl, hit.lines[0]) || hit.el;
+              openRename({ el: el, lines: hit.lines, datum: el.__data__ || hit.datum }, renameHandler);
+              return;
+            }
             onAction(it[1], hit.lines[0], it[2]);
           });
           menu.appendChild(b);

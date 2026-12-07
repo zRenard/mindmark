@@ -1112,6 +1112,36 @@ test('édition : double-clic sur une branche renomme sans plier (rapide ou lent)
   }
 });
 
+test('édition : « Renommer » dans le menu contextuel ouvre le champ', () => {
+  const { window, svg } = makeDom();
+  const map = window.createMindmapRenderer('map', '#mindmap');
+  map.setData(result.root, result.jsonOptions);
+  const renames = [];
+  window.mindmapNavigation.attachEditing('#mindmap', (line, text) => renames.push({ line, text }));
+  window.mindmapNavigation.attachActions('#mindmap', () => {});
+  const contextOn = (label) => [...svg.querySelectorAll('text')].find((n) => n.textContent === label)
+    .dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true }));
+  const fileLines = fishboneSrc.split('\n');
+
+  for (const label of ['Environnement', 'Séances manquées']) { // branche, puis racine
+    contextOn(label);
+    const first = window.document.querySelector('.mm-menu > button');
+    assert.equal(first.textContent, 'Renommer', label + ' : premier item');
+    first.click();
+    assert.equal(window.document.querySelector('.mm-menu'), null, 'menu refermé');
+    const input = window.document.querySelector('.mm-edit');
+    assert.ok(input, label + ' : champ ouvert');
+    assert.equal(input.value, label);
+    input.value = label + ' bis';
+    input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  }
+  assert.deepEqual(
+    renames.map((r) => [fileLines[r.line + result.lineOffset], r.text]),
+    [['## Environnement', 'Environnement bis'], ['# Séances manquées', 'Séances manquées bis']]
+  );
+  map.destroy();
+});
+
 test('édition : double-clic ouvre un champ, Entrée renomme, Échap annule', () => {
   const { window, svg } = makeDom();
   const map = window.createMindmapRenderer('map', '#mindmap');
