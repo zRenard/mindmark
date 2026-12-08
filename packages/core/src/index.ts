@@ -509,6 +509,46 @@ ${base}
   #mindmap { width: 100vw; height: 100vh; display: block; user-select: none; }
   /* nœud correspondant à la position du curseur dans l'éditeur */
   .mm-active > rect, .mm-active > circle { stroke: #ff9800; stroke-width: 3px; }
+  /* nœud sélectionné (clic, flèches du clavier) */
+  .mm-selected > rect { stroke: #1971c2; stroke-width: 3px; }
+  .mm-selected.mm-active > rect { stroke: #ff9800; outline: 2px solid #1971c2; }
+  /* recherche : résultats, résultat courant, autres nœuds estompés */
+  .mm-match > rect { stroke: #f59f00; stroke-width: 3px; }
+  .mm-match-current > rect { stroke: #e8590c; stroke-width: 4px; }
+  .mm-dim { opacity: 0.3; }
+  .mm-search {
+    position: fixed; top: 10px; left: 50%; transform: translateX(-50%); z-index: 16;
+    display: flex; align-items: center; gap: 4px; padding: 4px 6px; border-radius: 8px;
+    background: #ffffff; color: #24292e; border: 1px solid #d0d7de;
+    box-shadow: 0 4px 14px rgba(0,0,0,0.2); font: 12px sans-serif;
+  }
+  .mm-search input {
+    width: 220px; font: 13px sans-serif; padding: 4px 6px; border-radius: 5px;
+    border: 1px solid #d0d7de; background: inherit; color: inherit; outline: none;
+  }
+  .mm-search input:focus { border-color: #1971c2; }
+  .mm-search-count { min-width: 70px; text-align: center; opacity: 0.75; }
+  .mm-search button {
+    all: unset; cursor: pointer; width: 22px; height: 22px; text-align: center;
+    line-height: 22px; border-radius: 4px; font-size: 14px;
+  }
+  .mm-search button:hover { background: #eaeef2; }
+  /* aide des raccourcis clavier */
+  .mm-help {
+    position: fixed; right: 10px; bottom: 10px; z-index: 16; padding: 10px 14px;
+    background: #ffffff; color: #24292e; border: 1px solid #d0d7de; border-radius: 8px;
+    box-shadow: 0 6px 18px rgba(0,0,0,0.25); font: 12px/1.9 sans-serif; cursor: default;
+  }
+  .mm-help-title { font-weight: 600; margin-bottom: 2px; }
+  .mm-help kbd {
+    display: inline-block; min-width: 86px; margin-right: 8px; font: 11px monospace;
+    padding: 0 4px; border-radius: 4px; background: #eaeef2;
+  }
+  @media (prefers-color-scheme: dark) {
+    .mm-search, .mm-help { background: #2d2d2d; color: #d4d4d4; border-color: #454545; }
+    .mm-search input { border-color: #454545; }
+    .mm-search button:hover, .mm-help kbd { background: #3c3c3c; }
+  }
   /* glisser-déposer : nœud déplacé, cible, étiquette qui suit la souris */
   .mm-dragging { opacity: 0.4; }
   .mm-drop-target > rect { stroke: #ff9800; stroke-width: 3px; stroke-dasharray: 5 3; }
@@ -604,7 +644,7 @@ ${base}
 </head>
 <body>
 <svg id="mindmap"></svg>
-<div class="mm-toolbar"><button type="button" id="mm-export" title="Exporter la carte entière">⤓ Exporter</button></div>
+<div class="mm-toolbar"><button type="button" class="mm-level" data-level="1" title="Déplier jusqu'au niveau 1 et recentrer (1)">N1</button> <button type="button" class="mm-level" data-level="2" title="Déplier jusqu'au niveau 2 et recentrer (2)">N2</button> <button type="button" class="mm-level" data-level="3" title="Déplier jusqu'au niveau 3 et recentrer (3)">N3</button> <button type="button" id="mm-search-btn" title="Rechercher (Ctrl+F)">🔍</button> <button type="button" id="mm-keys-btn" title="Raccourcis clavier (?)">⌨</button> <button type="button" id="mm-export" title="Exporter la carte entière">⤓ Exporter</button></div>
 <script>
 ${D3_JS}
 </script>
@@ -641,6 +681,7 @@ ${RENDERERS_JS}
 
   // Édition depuis la vue : réécrit le markdown (buffer VSCode via
   // postMessage, ou fichier via POST /edit en mode serve)
+  let onAction = null; // reste null en lecture seule (HTML autonome)
   if (vscodeApi || DATA.live) {
     const sendEdit = (msg) => {
       if (vscodeApi) vscodeApi.postMessage(msg);
@@ -656,21 +697,37 @@ ${RENDERERS_JS}
     });
     // clic droit -> ajouter un enfant/frère, supprimer la branche
     // (text : patch JSON des attributs pour l'action 'style')
-    window.mindmapNavigation.attachActions('#mindmap', (action, line, text) => {
+    onAction = (action, line, text) => {
       sendEdit({ type: action, line: line + lineOffset, text });
-    });
+    };
+    window.mindmapNavigation.attachActions('#mindmap', onAction);
     // glisser-déposer -> déplacement de la branche
     window.mindmapNavigation.attachMoving('#mindmap', (line, target, position) => {
       sendEdit({ type: 'move', line: line + lineOffset, target: { line: target + lineOffset, position } });
     });
   }
 
+  // Sélection au clic, flèches, recherche (Ctrl+F, /), aide (?) ; touches
+  // d'édition (Tab, Entrée, F2, Suppr) seulement si la vue est éditable
+  window.mindmapNavigation.attachKeyboard('#mindmap', { getRenderer: () => renderer, onAction });
+  document.getElementById('mm-search-btn').addEventListener('click', () => window.mindmapSearch.open());
+  // N1 / N2 / N3 : déplie jusqu'au niveau, replie le reste, recentre
+  document.querySelectorAll('.mm-level').forEach((b) => b.addEventListener('click', () => {
+    if (renderer && renderer.expandToLevel) renderer.expandToLevel(Number(b.dataset.level));
+  }));
+  document.getElementById('mm-keys-btn').addEventListener('click', (e) => {
+    e.stopPropagation();
+    window.mindmapKeys.toggleHelp();
+  });
+
   // Mises a jour et surlignage pousses par l'extension VSCode
+  // (find : Ctrl+F intercepté par VSCode, relayé par la commande mindmark.find)
   window.addEventListener('message', (e) => {
     const m = e.data;
     if (!m) return;
     if (m.type === 'setData') apply(m);
     else if (m.type === 'highlight') window.mindmapNavigation.highlight('#mindmap', m.line - lineOffset);
+    else if (m.type === 'find') window.mindmapSearch.open();
   });
 
   // Export SVG/PNG de la carte entière. Navigateur : téléchargement direct.

@@ -22,12 +22,26 @@ nœud, signalée par 📝 : aperçu au survol, note complète mise en forme au c
 | Clic droit | Renommer, ajouter un enfant / un frère, supprimer la branche, couleur, repli à l'ouverture |
 | Glisser-déposer un nœud | Déplace la branche entière (niveaux `#` réajustés) |
 | `Ctrl+clic` sur un nœud | Place le curseur sur le titre correspondant |
+| `Tab` / `Entrée` (nœud sélectionné) | Ajoute un enfant / un frère, prêt à être renommé |
+| `F2` / `Suppr` | Renomme / supprime la branche |
 
 Déposé au centre d'un nœud, le nœud glissé en devient le dernier enfant ;
 au bord, il devient son frère, avant ou après.
 
 Dans l'autre sens, le nœud de la section où se trouve le curseur est
 surligné dans la carte.
+
+## Clavier et recherche
+
+Un clic sélectionne un nœud ; les flèches passent au nœud voisin dans la
+direction choisie, `Espace` plie ou déplie, `Début` revient à la racine. Les boutons **N1**,
+**N2**, **N3** (ou les touches `1`, `2`, `3`) déplient la carte jusqu'au
+niveau choisi, replient le reste et la recentrent.
+`?` (ou le bouton ⌨) affiche tous les raccourcis.
+
+`Ctrl+F` (ou `/`, ou le bouton 🔍) recherche dans les titres et les notes,
+sans tenir compte des accents : les branches repliées qui contiennent un
+résultat s'ouvrent, `Entrée` passe au suivant.
 
 ## Dispositions et apparence
 

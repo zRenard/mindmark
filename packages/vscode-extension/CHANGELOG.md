@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.0
+
+- Raccourcis clavier : sélection au clic, flèches pour passer d'un nœud à
+  l'autre, `Tab` / `Entrée` pour ajouter un enfant / un frère (renommage
+  ouvert aussitôt), `F2` pour renommer, `Suppr` pour supprimer, `Espace`
+  pour plier, `?` pour l'aide
+- Recherche dans la carte (`Ctrl+F` ou `/`) : titres et notes, sans
+  accents ; ouvre les branches repliées qui contiennent un résultat
+- Boutons N1 / N2 / N3 (touches `1`, `2`, `3`) : déplient la carte jusqu'au
+  niveau choisi, replient le reste et la recentrent
+- Un nœud ajouté depuis le menu contextuel ouvre directement son renommage
+
 ## 0.1.0
 
 Première version publiée.

@@ -10,6 +10,13 @@ export function activate(context: vscode.ExtensionContext) {
   const panels = new Map<string, vscode.WebviewPanel>();
 
   context.subscriptions.push(
+    // Ctrl+F dans la carte : VSCode intercepte le raccourci avant la
+    // webview, on transmet la demande au panneau actif
+    vscode.commands.registerCommand('mindmark.find', () => {
+      for (const panel of panels.values()) {
+        if (panel.active) panel.webview.postMessage({ type: 'find' });
+      }
+    }),
     vscode.commands.registerCommand('mindmark.showPreview', () => {
       const editor = vscode.window.activeTextEditor;
       if (!editor || editor.document.languageId !== 'markdown') {

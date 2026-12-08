@@ -54,9 +54,10 @@ Conséquences pour le workflow
 1. Monter `version` dans
    [packages/vscode-extension/package.json](packages/vscode-extension/package.json)
    (semver : correctif / fonctionnalité / rupture).
-2. Ajouter l'entrée correspondante en tête de
-   [packages/vscode-extension/CHANGELOG.md](packages/vscode-extension/CHANGELOG.md)
-   (affiché sur la page Marketplace, en français, pour les utilisateurs).
+2. Dans [packages/vscode-extension/CHANGELOG.md](packages/vscode-extension/CHANGELOG.md)
+   (affiché sur la page Marketplace, en français, pour les utilisateurs),
+   renommer la section « Non publié » en `## X.Y.Z`. Entre deux
+   publications, chaque changement visible y est noté au fil de l'eau.
 3. Mettre à jour
    [packages/vscode-extension/README.md](packages/vscode-extension/README.md)
    si des fonctionnalités visibles changent (c'est la page Marketplace).

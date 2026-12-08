@@ -75,6 +75,37 @@ Navigation et édition entre l'éditeur et la vue :
 
 Toutes ces interactions fonctionnent dans les quatre dispositions.
 
+### Clavier et recherche
+
+Un clic sélectionne un nœud (contour bleu) ; le clavier prend le relais
+(bouton **⌨** ou touche `?` pour afficher l'aide) :
+
+| Touche | Action |
+| --- | --- |
+| `←` `↑` `→` `↓` | nœud voisin dans cette direction, à l'écran (toutes dispositions) |
+| `Début` | racine |
+| `Espace` | plier / déplier la branche |
+| `1` `2` `3` | déplier jusqu'au niveau 1, 2 ou 3 (le reste est replié) et recentrer la carte ; aussi boutons **N1** **N2** **N3** |
+| `Tab` | ajouter un nœud enfant, puis le renommer |
+| `Entrée` | ajouter un nœud frère (enfant pour la racine), puis le renommer |
+| `F2` | renommer |
+| `Suppr` | supprimer la branche (la sélection passe au parent) |
+| `Ctrl+F` ou `/` | rechercher |
+| `Échap` | fermer le menu, l'aide ou la recherche ; sinon désélectionner |
+
+Les touches d'édition (`Tab`, `Entrée`, `F2`, `Suppr`) n'agissent que dans
+l'extension et `serve` ; une page générée par `render` reste en lecture
+seule. Un nœud ajouté depuis le menu contextuel ouvre lui aussi son
+renommage.
+
+La **recherche** (`Ctrl+F`, `/` ou bouton **🔍**) porte sur les titres et
+les notes, sans tenir compte de la casse ni des accents. Les branches
+repliées qui contiennent un résultat sont dépliées, les autres nœuds
+estompés ; `Entrée` / `Maj+Entrée` (ou `↓` / `↑`) passent d'un résultat à
+l'autre en centrant la vue. Les résultats suivent les modifications du
+fichier. Dans VSCode, `Ctrl+F` est relayé à la carte par la commande
+« Mindmap : rechercher dans la carte » quand elle a le focus.
+
 ### Export PNG / SVG
 
 Le bouton **⤓ Exporter** en haut à droite de la vue exporte la carte entière,
@@ -242,6 +273,7 @@ qui les définissent.
   double-clic, ajout/suppression de nœuds au clic droit, déplacement par
   glisser-déposer, export PNG/SVG, attributs de style par nœud, notes avec
   images
+- **v3 (en cours)** : raccourcis clavier ✓, recherche ✓
 - **Publication** ✓ : extension 0.1.0 sur le
   [Marketplace](https://marketplace.visualstudio.com/items?itemName=zrenard.zrenard-mindmark)
 

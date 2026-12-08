@@ -2,7 +2,7 @@
   "name": "zrenard-mindmark",
   "displayName": "Mindmark (zRenard)",
   "description": "Vue mindmap en direct de vos fichiers markdown, éditable depuis la carte : renommer, ajouter, déplacer, colorer, exporter en PNG/SVG.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -42,6 +42,11 @@
         "command": "mindmark.showPreview",
         "title": "Mindmap : ouvrir l'aperçu",
         "icon": "$(type-hierarchy)"
+      },
+      {
+        "command": "mindmark.find",
+        "title": "Mindmap : rechercher dans la carte",
+        "icon": "$(search)"
       }
     ],
     "menus": {
@@ -51,6 +56,12 @@
           "when": "editorLangId == markdown",
           "group": "navigation"
         }
+      ],
+      "commandPalette": [
+        {
+          "command": "mindmark.find",
+          "when": "activeWebviewPanelId == 'mindmapPreview'"
+        }
       ]
     },
     "keybindings": [
@@ -59,6 +70,12 @@
         "key": "ctrl+k m",
         "mac": "cmd+k m",
         "when": "editorLangId == markdown"
+      },
+      {
+        "command": "mindmark.find",
+        "key": "ctrl+f",
+        "mac": "cmd+f",
+        "when": "activeWebviewPanelId == 'mindmapPreview'"
       }
     ]
   },

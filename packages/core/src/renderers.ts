@@ -226,6 +226,7 @@ export const RENDERERS_JS: string = String.raw`
       g.attr('transform', e.transform);
     });
     svg.call(zoom).on('dblclick.zoom', null);
+    svg.node().__mmZoom = zoom; // centrage sur un nœud (clavier, recherche)
     return zoom;
   }
 
@@ -353,6 +354,62 @@ export const RENDERERS_JS: string = String.raw`
     });
   }
 
+  // Pliage piloté par le clavier et la recherche : index ligne du titre ->
+  // clé du nœud et clés de ses ancêtres, calculé avant le pliage (tous les
+  // nœuds, y compris ceux cachés dans une branche repliée)
+  function foldIndex(all) {
+    var idx = {};
+    all.forEach(function (d) {
+      var l = nodeLines(d);
+      if (!l) return;
+      var anc = [];
+      for (var p = d.parent; p; p = p.parent) anc.push(p.key);
+      idx[l[0]] = { key: d.key, ancestors: anc, kids: !!(d.data.children && d.data.children.length) };
+    });
+    return idx;
+  }
+  function foldControls(folded, getIndex, rerender, fit) {
+    return {
+      // n premiers niveaux dépliés, le reste replié (racine = niveau 0),
+      // puis la carte est recentrée sur l'ensemble visible
+      expandToLevel: function (n) {
+        var idx = getIndex();
+        Object.keys(idx).forEach(function (line) {
+          var it = idx[line];
+          if (!it.kids || !it.ancestors.length) return;
+          if (it.ancestors.length >= n) folded[it.key] = true;
+          else delete folded[it.key];
+        });
+        rerender();
+        fit();
+        return true;
+      },
+      // déplie les ancêtres de ces nœuds (une ligne ou une liste), un seul
+      // rendu ; true si la carte a été redessinée
+      reveal: function (lines) {
+        var idx = getIndex(), changed = false;
+        [].concat(lines).forEach(function (line) {
+          var it = idx[line];
+          if (!it) return;
+          it.ancestors.forEach(function (k) {
+            if (folded[k]) { delete folded[k]; changed = true; }
+          });
+        });
+        if (changed) rerender();
+        return changed;
+      },
+      // plie/déplie le nœud (pas la racine, pas une feuille)
+      toggleFold: function (line) {
+        var it = getIndex()[line];
+        if (!it || !it.kids || !it.ancestors.length) return false;
+        if (folded[it.key]) delete folded[it.key];
+        else folded[it.key] = true;
+        rerender();
+        return true;
+      },
+    };
+  }
+
   /* ------------------------------------------------------------------ */
   /* tree : arbre à sens unique, orienté par jsonOptions.direction,       */
   /* rendu en boîtes colorées (même style que map) chaînées depuis le     */
@@ -372,6 +429,7 @@ export const RENDERERS_JS: string = String.raw`
     var foldSeen = {}; // nœuds dont l'attribut fold a déjà été appliqué
     var onFoldClick = foldClicker(svg);
     var last = null;
+    var index = {}; // voir foldIndex
 
     var ROW = 38;      // pas fixe entre deux frères en horizontal (right/left)
     var GAP_X = 44;     // marge horizontale entre le bord d'une boîte et la suivante
@@ -388,6 +446,7 @@ export const RENDERERS_JS: string = String.raw`
       var h = d3.hierarchy(last.root, function (d) { return d.children; });
       var all = h.descendants();
       assignKeys(all);
+      index = foldIndex(all);
       applyFolds(all, folded, last.jsonOptions, first, foldSeen);
 
       // dimensions des boîtes et couleur par branche de niveau 1
@@ -546,14 +605,20 @@ export const RENDERERS_JS: string = String.raw`
         .text(function (d) { return isFolded(d) ? '+' : '−'; });
 
       if (first) { fitToView(svg.node(), g, zoom); first = false; }
+      notifyRendered(svg.node(), last.root);
     }
 
+    var fc = foldControls(folded, function () { return index; }, function () { render(); },
+      function () { fitToView(svg.node(), g, zoom); });
     return {
       layout: 'tree',
       setData: function (root, jsonOptions) {
         last = { root: root, jsonOptions: jsonOptions };
         render();
       },
+      reveal: fc.reveal,
+      toggleFold: fc.toggleFold,
+      expandToLevel: fc.expandToLevel,
       destroy: destroyer(svg),
     };
   }
@@ -576,12 +641,14 @@ export const RENDERERS_JS: string = String.raw`
     var foldSeen = {}; // nœuds dont l'attribut fold a déjà été appliqué
     var onFoldClick = foldClicker(svg);
     var last = null; // dernières données reçues, pour re-rendre au clic
+    var index = {}; // voir foldIndex
 
     function render() {
       var palette = paletteFrom(last.jsonOptions);
       var h = d3.hierarchy(last.root, function (d) { return d.children; });
       var all = h.descendants();
       assignKeys(all);
+      index = foldIndex(all);
       applyFolds(all, folded, last.jsonOptions, first, foldSeen);
 
       h.each(function (d) {
@@ -709,14 +776,20 @@ export const RENDERERS_JS: string = String.raw`
         .text(function (d) { return isFolded(d) ? '+' : '−'; });
 
       if (first) { fitToView(svg.node(), g, zoom); first = false; }
+      notifyRendered(svg.node(), last.root);
     }
 
+    var fc = foldControls(folded, function () { return index; }, function () { render(); },
+      function () { fitToView(svg.node(), g, zoom); });
     return {
       layout: 'radial',
       setData: function (root, jsonOptions) {
         last = { root: root, jsonOptions: jsonOptions };
         render();
       },
+      reveal: fc.reveal,
+      toggleFold: fc.toggleFold,
+      expandToLevel: fc.expandToLevel,
       destroy: destroyer(svg),
     };
   }
@@ -736,6 +809,7 @@ export const RENDERERS_JS: string = String.raw`
     var foldSeen = {}; // nœuds dont l'attribut fold a déjà été appliqué
     var onFoldClick = foldClicker(svg);
     var last = null;
+    var index = {}; // voir foldIndex
 
     var GAP_X = 44; // espace horizontal entre un nœud et ses enfants
     var ROW = 38;   // hauteur de rangée
@@ -745,6 +819,7 @@ export const RENDERERS_JS: string = String.raw`
       var h = d3.hierarchy(last.root, function (d) { return d.children; });
       var all = h.descendants();
       assignKeys(all);
+      index = foldIndex(all);
       applyFolds(all, folded, last.jsonOptions, first, foldSeen);
 
       // dimensions des boîtes et couleur par branche de niveau 1
@@ -906,14 +981,20 @@ export const RENDERERS_JS: string = String.raw`
         .text(function (d) { return isFolded(d) ? '+' : '−'; });
 
       if (first) { fitToView(svg.node(), g, zoom); first = false; }
+      notifyRendered(svg.node(), last.root);
     }
 
+    var fc = foldControls(folded, function () { return index; }, function () { render(); },
+      function () { fitToView(svg.node(), g, zoom); });
     return {
       layout: 'map',
       setData: function (root, jsonOptions) {
         last = { root: root, jsonOptions: jsonOptions };
         render();
       },
+      reveal: fc.reveal,
+      toggleFold: fc.toggleFold,
+      expandToLevel: fc.expandToLevel,
       destroy: destroyer(svg),
     };
   }
@@ -1134,7 +1215,12 @@ export const RENDERERS_JS: string = String.raw`
         });
 
         if (first) { fitToView(svg.node(), g, zoom); first = false; }
+        notifyRendered(svg.node(), root);
       },
+      // pas de pliage en fishbone (tout est affiché, sur 3 niveaux)
+      reveal: function () { return false; },
+      toggleFold: function () { return false; },
+      expandToLevel: function () { fitToView(svg.node(), g, zoom); return false; },
       destroy: destroyer(svg),
     };
   }
@@ -1235,6 +1321,430 @@ export const RENDERERS_JS: string = String.raw`
     input.select();
   }
 
+  /* ------------------------------------------------------------------ */
+  /* Sélection, raccourcis clavier et recherche                          */
+  /* Une seule carte par page : l'état est celui du dernier rendu.       */
+  /* Les renderers appellent notifyRendered à la fin de chaque dessin    */
+  /* (mise à jour live, pliage...) : sélection et résultats de recherche */
+  /* sont alors repeints sur les nouveaux éléments.                      */
+  /* ------------------------------------------------------------------ */
+  var view = { svg: null, root: null, index: {} };
+  var afterRender = [];
+  var keyOpts = {};
+  var selectedLine = null;
+  var pendingNew = null; // nœud ajouté attendu (sélection + renommage)
+  var NEW_NODE_LABEL = 'Nouveau nœud'; // texte inséré par nodeEdit
+
+  // ligne du titre -> { node, parent } sur l'arbre complet (branches
+  // repliées comprises)
+  function rawIndex(root) {
+    var idx = {};
+    (function walk(n, parent) {
+      var l = nodeLines(n);
+      if (l) idx[l[0]] = { node: n, parent: parent };
+      (n.children || []).forEach(function (c) { walk(c, n); });
+    })(root, null);
+    return idx;
+  }
+
+  function notifyRendered(svgNode, root) {
+    view.svg = svgNode;
+    view.root = root;
+    view.index = rawIndex(root);
+    afterRender.forEach(function (f) { f(); });
+  }
+
+  function renderer() {
+    return keyOpts.getRenderer ? keyOpts.getRenderer() : null;
+  }
+  function elementFor(line) {
+    return view.svg && line != null ? currentElementFor(view.svg, line) : null;
+  }
+  function lineOf(n) {
+    var l = n ? nodeLines(n) : null;
+    return l ? l[0] : null;
+  }
+  function isRootEntry(info) {
+    return !info.parent || (info.node.payload && info.node.payload.tag === 'h1');
+  }
+
+  // Centre la vue sur le nœud (sans changer le zoom). onlyIfHidden : ne
+  // bouge pas si le nœud est déjà bien visible. instant : sans animation
+  // (un champ de renommage va être posé sur le nœud).
+  function centerOn(line, onlyIfHidden, instant) {
+    var svgEl = view.svg, el = elementFor(line);
+    if (!el || !svgEl.__mmZoom) return;
+    var r = (el.querySelector('rect') || el).getBoundingClientRect();
+    var s = svgEl.getBoundingClientRect();
+    if (!s.width || !s.height) return; // pas de mise en page (tests headless)
+    var M = 30;
+    if (onlyIfHidden && r.left >= s.left + M && r.right <= s.right - M &&
+        r.top >= s.top + M && r.bottom <= s.bottom - M) return;
+    var k = d3.zoomTransform(svgEl).k;
+    var dx = (s.left + s.width / 2 - (r.left + r.width / 2)) / k;
+    var dy = (s.top + s.height / 2 - (r.top + r.height / 2)) / k;
+    var target = d3.select(svgEl);
+    if (!instant) target = target.transition().duration(250);
+    target.call(svgEl.__mmZoom.translateBy, dx, dy);
+  }
+
+  function paintSelection() {
+    if (!view.svg) return;
+    view.svg.querySelectorAll('.mm-selected').forEach(function (el) {
+      el.classList.remove('mm-selected');
+    });
+    var el = elementFor(selectedLine);
+    if (el) el.classList.add('mm-selected');
+  }
+  // center : true (toujours), 'ifHidden', ou absent
+  function select(line, center) {
+    selectedLine = line;
+    paintSelection();
+    if (line != null && center) centerOn(line, center === 'ifHidden');
+  }
+  afterRender.push(paintSelection);
+
+  // Nœud de départ quand rien n'est sélectionné : celui surligné depuis
+  // l'éditeur (curseur), sinon la racine
+  function defaultLine() {
+    var active = view.svg && view.svg.querySelector('.mm-active');
+    var l = active ? nodeLines(active.__data__) : null;
+    if (l) return l[0];
+    var r = lineOf(view.root);
+    if (r != null) return r;
+    var first = view.root && view.root.children && view.root.children[0];
+    return lineOf(first);
+  }
+
+  // Nœud voisin dans la direction d'une flèche, d'après la position des
+  // boîtes à l'écran : marche pour toutes les dispositions. Sans mise en
+  // page (rien de mesurable), repli sur la logique de l'arbre : droite =
+  // premier enfant, gauche = parent, haut/bas = frère précédent/suivant.
+  function boxCenter(el) {
+    var r = (el.querySelector('rect') || el).getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width };
+  }
+  function neighbour(line, dir) {
+    var from = elementFor(line);
+    if (!from) return null;
+    var a = boxCenter(from);
+    if (a.w) {
+      var best = null, bestScore = Infinity, seen = {};
+      view.svg.querySelectorAll('g').forEach(function (el) {
+        var l = nodeLines(el.__data__);
+        if (!l || l[0] === line || seen[l[0]] || !el.querySelector('rect')) return;
+        seen[l[0]] = true;
+        var b = boxCenter(el);
+        var dx = b.x - a.x, dy = b.y - a.y;
+        var main = dir === 'right' ? dx : dir === 'left' ? -dx : dir === 'down' ? dy : -dy;
+        var side = dir === 'right' || dir === 'left' ? Math.abs(dy) : Math.abs(dx);
+        if (main <= 4 || side > main * 2.5) return; // derrière, ou trop de biais
+        var score = main + side * 2;
+        if (score < bestScore) { bestScore = score; best = l[0]; }
+      });
+      return best;
+    }
+    var info = view.index[line];
+    if (!info) return null;
+    var visible = function (n) { return n && elementFor(lineOf(n)) ? lineOf(n) : null; };
+    if (dir === 'right') return visible((info.node.children || [])[0]);
+    if (dir === 'left') return visible(info.parent);
+    var sibs = info.parent ? info.parent.children : [];
+    var i = sibs.indexOf(info.node) + (dir === 'down' ? 1 : -1);
+    return visible(sibs[i]);
+  }
+
+  // Ajout d'un nœud (clavier ou menu) : une fois la carte mise à jour, le
+  // nouveau nœud est sélectionné et son renommage ouvert. Il est reconnu à
+  // sa place (dernier enfant, ou frère suivant), au nombre d'enfants passé
+  // à +1 et à son texte par défaut.
+  function expectNewNode(type, line) {
+    var info = view.index[line];
+    if (!info) return;
+    var parent = type === 'addChild' ? info.node : info.parent;
+    if (!parent) return;
+    pendingNew = { type: type, line: line, count: (parent.children || []).length, time: Date.now() };
+  }
+  function resolveNewNode() {
+    if (!pendingNew) return;
+    if (Date.now() - pendingNew.time > 5000) { pendingNew = null; return; }
+    var info = view.index[pendingNew.line];
+    if (!info) return;
+    var parent = pendingNew.type === 'addChild' ? info.node : info.parent;
+    var kids = (parent && parent.children) || [];
+    if (kids.length !== pendingNew.count + 1) return;
+    var created = pendingNew.type === 'addChild'
+      ? kids[kids.length - 1]
+      : kids[kids.indexOf(info.node) + 1];
+    var line = lineOf(created);
+    if (line == null || stripHtml(created.content) !== NEW_NODE_LABEL) return;
+    pendingNew = null;
+    var r = renderer();
+    if (r && r.reveal) r.reveal(line); // parent replié : on le déplie
+    select(line);
+    centerOn(line, true, true);
+    var el = elementFor(line);
+    if (el && renameHandler) openRename({ el: el, lines: nodeLines(el.__data__), datum: el.__data__ }, renameHandler);
+  }
+  afterRender.push(resolveNewNode);
+
+  function renameSelected() {
+    var el = elementFor(selectedLine);
+    if (!el || !renameHandler) return;
+    centerOn(selectedLine, true, true);
+    openRename({ el: el, lines: nodeLines(el.__data__), datum: el.__data__ }, renameHandler);
+  }
+
+  /* Aide des raccourcis (touche ? ou bouton de la barre d'outils) */
+  var KEY_HELP = [
+    ['Clic', 'sélectionner un nœud'],
+    ['← ↑ → ↓', 'passer au nœud voisin'],
+    ['Début', 'revenir à la racine'],
+    ['Espace', 'plier / déplier la branche'],
+    ['1  2  3', 'déplier jusqu’au niveau 1, 2 ou 3 et recentrer'],
+    ['Ctrl+F ou /', 'rechercher (Entrée : suivant, Maj+Entrée : précédent)'],
+    ['Échap', 'désélectionner, fermer'],
+  ];
+  var KEY_HELP_EDIT = [
+    ['Tab', 'ajouter un nœud enfant'],
+    ['Entrée', 'ajouter un nœud frère'],
+    ['F2', 'renommer'],
+    ['Suppr', 'supprimer la branche'],
+  ];
+  function closeHelp() {
+    var open = document.querySelector('.mm-help');
+    if (open) { open.remove(); return true; }
+    return false;
+  }
+  function toggleHelp() {
+    if (closeHelp()) return;
+    var box = document.createElement('div');
+    box.className = 'mm-help';
+    var title = document.createElement('div');
+    title.className = 'mm-help-title';
+    title.textContent = 'Raccourcis clavier';
+    box.appendChild(title);
+    var rows = KEY_HELP.concat(keyOpts.onAction ? KEY_HELP_EDIT : []).concat([['?', 'afficher / masquer cette aide']]);
+    rows.forEach(function (row) {
+      var line = document.createElement('div');
+      var k = document.createElement('kbd');
+      k.textContent = row[0];
+      var t = document.createElement('span');
+      t.textContent = row[1];
+      line.appendChild(k);
+      line.appendChild(t);
+      box.appendChild(line);
+    });
+    box.addEventListener('click', closeHelp);
+    document.body.appendChild(box);
+  }
+
+  /* Recherche : titres et notes, sans tenir compte de la casse ni des   */
+  /* accents. Les branches repliées qui contiennent un résultat sont     */
+  /* dépliées, les autres nœuds estompés ; Entrée passe au suivant.      */
+  var search = { box: null, input: null, count: null, matches: [], pos: -1, ran: '' };
+  function norm(t) {
+    return String(t || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+  }
+  function searchQuery() {
+    return search.input ? norm(search.input.value.trim()) : '';
+  }
+  function findMatches(q) {
+    if (!q) return [];
+    var out = [];
+    Object.keys(view.index).forEach(function (k) {
+      var n = view.index[k].node;
+      var text = stripHtml(n.content) + ' ' + ((n.payload && n.payload.notes) || '');
+      if (norm(text).indexOf(q) >= 0) out.push(Number(k));
+    });
+    return out.sort(function (a, b) { return a - b; });
+  }
+  function paintSearch() {
+    if (!view.svg) return;
+    var svgEl = view.svg;
+    svgEl.querySelectorAll('.mm-match, .mm-match-current, .mm-dim').forEach(function (el) {
+      el.classList.remove('mm-match', 'mm-match-current', 'mm-dim');
+    });
+    var q = searchQuery();
+    if (!search.box || !q) {
+      if (search.count) search.count.textContent = '';
+      return;
+    }
+    var set = {};
+    search.matches.forEach(function (l) { set[l] = true; });
+    var current = search.matches[search.pos];
+    var seen = {};
+    svgEl.querySelectorAll('g').forEach(function (el) {
+      var l = nodeLines(el.__data__);
+      if (!l || seen[l[0]] || !el.querySelector('rect')) return;
+      seen[l[0]] = true;
+      el.classList.add(set[l[0]] ? 'mm-match' : 'mm-dim');
+      if (l[0] === current) el.classList.add('mm-match-current');
+    });
+    search.count.textContent = search.matches.length
+      ? (search.pos + 1) + ' / ' + search.matches.length
+      : 'Aucun résultat';
+  }
+  // données mises à jour (édition live) : résultats recalculés
+  afterRender.push(function () {
+    if (!search.box) return;
+    var cur = search.matches[search.pos];
+    search.matches = findMatches(searchQuery());
+    var i = search.matches.indexOf(cur);
+    search.pos = i >= 0 ? i : search.matches.length ? 0 : -1;
+    paintSearch();
+  });
+  function runSearch() {
+    search.ran = searchQuery(); // requête des résultats affichés
+    search.matches = findMatches(search.ran);
+    search.pos = search.matches.length ? 0 : -1;
+    var r = renderer();
+    if (search.matches.length && r && r.reveal) r.reveal(search.matches);
+    paintSearch();
+    if (search.pos >= 0) select(search.matches[0], 'ifHidden');
+  }
+  function stepSearch(delta) {
+    var n = search.matches.length;
+    if (!n) return;
+    search.pos = (search.pos + delta + n) % n;
+    paintSearch();
+    select(search.matches[search.pos], true);
+  }
+  function closeSearch() {
+    if (!search.box) return;
+    search.box.remove();
+    search.box = search.input = search.count = null;
+    search.matches = [];
+    search.pos = -1;
+    search.ran = '';
+    paintSearch();
+  }
+  function openSearch() {
+    if (search.box) { search.input.focus(); search.input.select(); return; }
+    var box = document.createElement('div');
+    box.className = 'mm-search';
+    var input = document.createElement('input');
+    input.type = 'text';
+    input.placeholder = 'Rechercher dans la carte';
+    input.setAttribute('aria-label', 'Rechercher dans la carte');
+    var count = document.createElement('span');
+    count.className = 'mm-search-count';
+    box.appendChild(input);
+    box.appendChild(count);
+    [['↑', 'Précédent (Maj+Entrée)', -1], ['↓', 'Suivant (Entrée)', 1], ['×', 'Fermer (Échap)', 0]].forEach(function (b) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = b[0];
+      btn.title = b[1];
+      btn.addEventListener('click', function () {
+        if (b[2]) stepSearch(b[2]);
+        else closeSearch();
+      });
+      box.appendChild(btn);
+    });
+    var timer = null;
+    input.addEventListener('input', function () {
+      clearTimeout(timer);
+      timer = setTimeout(runSearch, 120);
+    });
+    input.addEventListener('keydown', function (e) {
+      e.stopPropagation();
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        clearTimeout(timer);
+        // texte modifié depuis la dernière recherche : on la relance
+        if (searchQuery() !== search.ran) runSearch();
+        else stepSearch(e.shiftKey ? -1 : 1);
+      } else if (e.key === 'ArrowDown') { e.preventDefault(); stepSearch(1); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); stepSearch(-1); }
+      else if (e.key === 'Escape') { e.preventDefault(); closeSearch(); }
+    });
+    search.box = box;
+    search.input = input;
+    search.count = count;
+    document.body.appendChild(box);
+    input.focus();
+  }
+
+  function isTyping(e) {
+    var t = e.target;
+    return !!(t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable));
+  }
+  function onKeyDown(e) {
+    if (isTyping(e) || document.querySelector('.mm-note-modal')) return;
+    var mod = e.ctrlKey || e.metaKey;
+    if (mod && !e.altKey && !e.shiftKey && (e.key === 'f' || e.key === 'F')) {
+      e.preventDefault();
+      openSearch();
+      return;
+    }
+    if (mod || e.altKey) return;
+    if (e.key === '/') { e.preventDefault(); openSearch(); return; }
+    if (e.key === '?') { e.preventDefault(); toggleHelp(); return; }
+    if (e.key === '1' || e.key === '2' || e.key === '3') {
+      e.preventDefault();
+      var lr = renderer();
+      if (lr && lr.expandToLevel) lr.expandToLevel(+e.key);
+      return;
+    }
+    if (e.key === 'Escape') {
+      var menu = document.querySelector('.mm-menu');
+      if (menu) menu.remove();
+      else if (!closeHelp()) {
+        if (search.box) closeSearch();
+        else select(null);
+      }
+      return;
+    }
+
+    var DIRS = { ArrowRight: 'right', ArrowLeft: 'left', ArrowUp: 'up', ArrowDown: 'down' };
+    var cur = selectedLine != null && view.index[selectedLine] && elementFor(selectedLine) ? selectedLine : null;
+    if (DIRS[e.key]) {
+      e.preventDefault();
+      if (cur == null) { select(defaultLine(), 'ifHidden'); return; }
+      var next = neighbour(cur, DIRS[e.key]);
+      if (next != null) select(next, 'ifHidden');
+      return;
+    }
+    if (e.key === 'Home') {
+      e.preventDefault();
+      var rl = lineOf(view.root);
+      select(rl != null ? rl : defaultLine(), true);
+      return;
+    }
+    if (cur == null) return;
+    var info = view.index[cur];
+
+    if (e.key === ' ') {
+      e.preventDefault();
+      var r = renderer();
+      if (r && r.toggleFold) r.toggleFold(cur);
+      return;
+    }
+    if (!keyOpts.onAction) return; // lecture seule
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      if (e.shiftKey) return;
+      expectNewNode('addChild', cur);
+      keyOpts.onAction('addChild', cur);
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      var type = isRootEntry(info) ? 'addChild' : 'addSibling';
+      expectNewNode(type, cur);
+      keyOpts.onAction(type, cur);
+    } else if (e.key === 'F2') {
+      e.preventDefault();
+      renameSelected();
+    } else if (e.key === 'Delete' || e.key === 'Backspace') {
+      if (isRootEntry(info)) return;
+      e.preventDefault();
+      // la sélection passe au parent (sa ligne, au-dessus, ne bouge pas)
+      var parentLine = lineOf(info.parent);
+      keyOpts.onAction('delete', cur);
+      select(parentLine);
+    }
+  }
+
   window.mindmapNavigation = {
     // Ctrl/Cmd + clic sur un nœud -> onReveal(ligne de son titre).
     // Phase capture : passe avant les gestionnaires de pliage.
@@ -1328,6 +1838,7 @@ export const RENDERERS_JS: string = String.raw`
               openRename({ el: el, lines: hit.lines, datum: el.__data__ || hit.datum }, renameHandler);
               return;
             }
+            if (it[1] === 'addChild' || it[1] === 'addSibling') expectNewNode(it[1], hit.lines[0]);
             onAction(it[1], hit.lines[0], it[2]);
           });
           menu.appendChild(b);
@@ -1472,6 +1983,20 @@ export const RENDERERS_JS: string = String.raw`
       }, true);
     },
 
+    // Sélection au clic et raccourcis clavier (voir KEY_HELP).
+    // opts.getRenderer() : renderer courant (pliage) ;
+    // opts.onAction(action, ligne) : édition, absent en lecture seule
+    attachKeyboard: function (selector, opts) {
+      var svgEl = document.querySelector(selector);
+      keyOpts = opts || {};
+      svgEl.addEventListener('mousedown', function (e) {
+        if (e.button !== 0) return;
+        var hit = findNode(e.target);
+        if (hit) select(hit.lines[0]);
+      }, true);
+      document.addEventListener('keydown', onKeyDown);
+    },
+
     // Surligne le nœud dont le titre est à cette ligne, ou à défaut le
     // plus proche au-dessus (curseur dans le corps d'une section)
     highlight: function (selector, line) {
@@ -1562,6 +2087,9 @@ export const RENDERERS_JS: string = String.raw`
       img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(out.svg);
     },
   };
+
+  window.mindmapSearch = { open: openSearch, close: closeSearch };
+  window.mindmapKeys = { toggleHelp: toggleHelp, select: function (line) { select(line, true); } };
 
   window.createMindmapRenderer = function (layout, selector) {
     if (layout === 'map') return mapRenderer(selector);

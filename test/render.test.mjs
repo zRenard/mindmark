@@ -1389,3 +1389,266 @@ test('navigation : Ctrl+clic -> ligne du titre, surlignage par ligne', () => {
   assert.equal(svg.querySelectorAll('.mm-active').length, 1, 'un seul nœud surligné');
   map.destroy();
 });
+
+/* ---------------- clavier et recherche ---------------- */
+
+// Carte éditable « en boucle » : les actions réécrivent le markdown, qui
+// est réanalysé et redessiné (comme le ferait l'extension ou serve)
+function editableMap(src, layout = 'tree', editable = true) {
+  const { window, svg } = makeDom();
+  const state = { src, view: window.createMindmapRenderer(layout, '#mindmap') };
+  const redraw = () => {
+    const r = parse(state.src);
+    state.view.setData(r.root, r.jsonOptions);
+  };
+  const edit = (type, line, text) => {
+    const lines = state.src.split('\n');
+    const e = nodeEdit(lines, type, line, text);
+    if (!e) return;
+    lines.splice(e.start, e.end - e.start, ...e.insert);
+    state.src = lines.join('\n');
+    redraw();
+  };
+  redraw();
+  if (editable) window.mindmapNavigation.attachEditing('#mindmap', (line, text) => edit('rename', line, text));
+  window.mindmapNavigation.attachKeyboard('#mindmap', {
+    getRenderer: () => state.view,
+    onAction: editable ? edit : null,
+  });
+  const key = (k, opts = {}) => window.document.dispatchEvent(
+    new window.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...opts }));
+  const selected = () => {
+    const el = svg.querySelector('.mm-selected');
+    return el ? el.querySelector('text').textContent : null;
+  };
+  const press = (label, type = 'mousedown') => {
+    const t = [...svg.querySelectorAll('text')].find((n) => n.textContent === label);
+    assert.ok(t, 'nœud "' + label + '" présent');
+    t.dispatchEvent(new window.MouseEvent(type, { bubbles: true, button: 0, view: window }));
+  };
+  return { window, svg, state, key, selected, press };
+}
+
+const KEY_SRC = ['# R', '## A', '### A1', '### A2', '## B'].join('\n');
+
+test('clavier : sélection, flèches (sans mise en page), Espace plie, Échap', () => {
+  const { svg, state, key, selected, press } = editableMap(KEY_SRC);
+  key('ArrowDown');
+  assert.equal(selected(), 'R', 'première flèche : la racine');
+  key('ArrowRight');
+  assert.equal(selected(), 'A', 'droite : premier enfant');
+  key('ArrowDown');
+  assert.equal(selected(), 'B', 'bas : frère suivant');
+  key('ArrowUp');
+  key('ArrowRight');
+  assert.equal(selected(), 'A1');
+  key('ArrowLeft');
+  assert.equal(selected(), 'A', 'gauche : parent');
+
+  key(' ');
+  assert.ok(!textsOf(svg).includes('A1'), 'Espace replie la branche');
+  assert.equal(selected(), 'A', 'sélection conservée après redessin');
+  key(' ');
+  assert.ok(textsOf(svg).includes('A1'), 'Espace la déplie');
+
+  press('B');
+  assert.equal(selected(), 'B', 'clic : sélection');
+  key('Home');
+  assert.equal(selected(), 'R', 'Début : racine');
+  key('Escape');
+  assert.equal(selected(), null, 'Échap désélectionne');
+  state.view.destroy();
+});
+
+test('clavier : flèches selon la position des boîtes à l\'écran', () => {
+  const { window, svg, state, key, selected, press } = editableMap(KEY_SRC);
+  // mise en page simulée : position des boîtes d'après les transform
+  window.SVGElement.prototype.getBoundingClientRect = function () {
+    const g = this.parentNode;
+    const m = /translate\(([-\d.e]+),([-\d.e]+)\)/.exec((g && g.getAttribute && g.getAttribute('transform')) || '');
+    if (this.tagName !== 'rect' || !m) return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+    const x = +m[1] + +this.getAttribute('x'), y = +m[2] + +this.getAttribute('y');
+    const w = +this.getAttribute('width'), h = +this.getAttribute('height');
+    return { left: x, top: y, right: x + w, bottom: y + h, width: w, height: h };
+  };
+  press('A');
+  key('ArrowDown');
+  assert.equal(selected(), 'B', 'bas : boîte suivante en dessous');
+  key('ArrowUp');
+  key('ArrowRight');
+  assert.ok(['A1', 'A2'].includes(selected()), 'droite : colonne suivante');
+  key('ArrowLeft');
+  assert.equal(selected(), 'A', 'gauche : retour au parent');
+  key('ArrowLeft');
+  assert.equal(selected(), 'R');
+  key('ArrowLeft');
+  assert.equal(selected(), 'R', 'rien à gauche de la racine : sélection inchangée');
+  state.view.destroy();
+});
+
+test('clavier : Tab, Entrée, F2, Suppr éditent ; le nouveau nœud est renommé', () => {
+  const { window, svg, state, key, selected, press } = editableMap(KEY_SRC);
+  const input = () => window.document.querySelector('.mm-edit');
+  const typeIn = (text) => {
+    input().value = text;
+    input().dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  };
+
+  press('A');
+  key('Tab');
+  assert.ok(state.src.includes('### Nouveau nœud'), 'Tab : enfant ajouté');
+  assert.equal(selected(), 'Nouveau nœud', 'nouveau nœud sélectionné');
+  assert.equal(input() && input().value, 'Nouveau nœud', 'renommage ouvert');
+  typeIn('A3');
+  assert.deepEqual(state.src.split('\n'), ['# R', '## A', '### A1', '### A2', '### A3', '## B']);
+  assert.equal(selected(), 'A3');
+
+  key('Enter');
+  assert.ok(input(), 'Entrée : frère ajouté, renommage ouvert');
+  input().dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  assert.equal(input(), null, 'Échap ferme le champ');
+  assert.equal(selected(), 'Nouveau nœud', 'Échap du champ ne désélectionne pas');
+  key('Delete');
+  assert.ok(!state.src.includes('Nouveau nœud'), 'Suppr : branche supprimée');
+  assert.equal(selected(), 'A', 'sélection sur le parent');
+
+  key('F2');
+  assert.equal(input() && input().value, 'A', 'F2 : renommage');
+  typeIn('Alpha');
+  assert.ok(state.src.includes('## Alpha'));
+
+  // racine : Entrée ajoute un enfant, Suppr ne fait rien
+  key('Home');
+  key('Delete');
+  assert.ok(state.src.startsWith('# R'), 'la racine ne se supprime pas');
+  key('Enter');
+  typeIn('C');
+  assert.ok(state.src.endsWith('## C'), 'Entrée sur la racine : enfant');
+
+  // parent replié : le nouvel enfant est déplié pour être renommé
+  press('B');
+  key(' ');
+  press('Alpha');
+  key(' ');
+  assert.ok(!textsOf(svg).includes('A1'), 'Alpha replié');
+  key('Tab');
+  assert.ok(textsOf(svg).includes('A1'), 'branche dépliée pour montrer le nouveau nœud');
+  assert.equal(input() && input().value, 'Nouveau nœud');
+  state.view.destroy();
+});
+
+test('clavier : lecture seule (pas d\'édition), aide ?', () => {
+  const ro = editableMap(KEY_SRC, 'map', false);
+  ro.press('A');
+  ro.key('Tab');
+  ro.key('Delete');
+  assert.equal(ro.state.src, KEY_SRC, 'aucune édition sans onAction');
+  ro.key('?');
+  const help = ro.window.document.querySelector('.mm-help');
+  assert.ok(help && help.textContent.includes('Espace'), 'aide affichée');
+  assert.ok(!help.textContent.includes('Tab'), 'sans les touches d\'édition');
+  ro.key('?');
+  assert.equal(ro.window.document.querySelector('.mm-help'), null, '? referme');
+
+  const ed = editableMap(KEY_SRC, 'map');
+  ed.key('?');
+  assert.ok(ed.window.document.querySelector('.mm-help').textContent.includes('Tab'));
+  ed.key('Escape');
+  assert.equal(ed.window.document.querySelector('.mm-help'), null, 'Échap referme l\'aide');
+});
+
+test('recherche : titres et notes, sans accents, branches dépliées, navigation', async () => {
+  const SRC = [
+    '# Projet',
+    '## Équipe <!-- {"fold": true} -->',
+    '### Réunion hebdo',
+    '### Recrutement',
+    '## Budget',
+    '',
+    'Prévoir la REUNION annuelle.',
+    '',
+    '## Planning',
+  ].join('\n');
+  for (const layout of ['tree', 'map', 'radial']) {
+    const { window, svg, state, key, selected } = editableMap(SRC, layout);
+    const doc = window.document;
+    assert.ok(!textsOf(svg).includes('Réunion hebdo'), layout + ' : branche repliée au départ');
+
+    key('f', { ctrlKey: true });
+    const input = doc.querySelector('.mm-search input');
+    assert.ok(input, layout + ' : Ctrl+F ouvre la recherche');
+    input.value = 'reunion';
+    input.dispatchEvent(new window.Event('input'));
+    await new Promise((r) => setTimeout(r, 160));
+
+    const count = doc.querySelector('.mm-search-count');
+    assert.equal(count.textContent, '1 / 2', layout + ' : titre + note');
+    assert.ok(textsOf(svg).includes('Réunion hebdo'), layout + ' : résultat replié révélé');
+    assert.equal(svg.querySelectorAll('.mm-match').length, 2);
+    assert.ok(svg.querySelectorAll('.mm-dim').length >= 3, layout + ' : autres nœuds estompés');
+    assert.equal(svg.querySelector('.mm-match-current text').textContent, 'Réunion hebdo');
+    assert.equal(selected(), 'Réunion hebdo', layout + ' : premier résultat sélectionné');
+
+    input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    assert.equal(count.textContent, '2 / 2');
+    assert.ok(svg.querySelector('.mm-match-current text').textContent.startsWith('Budget'));
+    input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true }));
+    assert.equal(count.textContent, '1 / 2', layout + ' : Maj+Entrée revient');
+
+    // mise à jour live pendant la recherche : résultats recalculés
+    state.src += '\n## Réunion client';
+    const r = parse(state.src);
+    state.view.setData(r.root, r.jsonOptions);
+    assert.equal(count.textContent, '1 / 3', layout + ' : nouveau résultat après mise à jour');
+
+    input.value = 'zzz';
+    input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    assert.equal(count.textContent, 'Aucun résultat');
+    assert.equal(svg.querySelectorAll('.mm-match').length, 0);
+
+    input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    assert.equal(doc.querySelector('.mm-search'), null, layout + ' : Échap ferme');
+    assert.equal(svg.querySelectorAll('.mm-match, .mm-dim').length, 0, layout + ' : marques retirées');
+
+    key('/');
+    assert.ok(doc.querySelector('.mm-search'), layout + ' : / ouvre aussi la recherche');
+    window.mindmapSearch.close();
+    state.view.destroy();
+  }
+
+  // fishbone : pas de pliage, la recherche marque les nœuds affichés
+  const { window, svg } = editableMap(fishboneSrc, 'fishbone');
+  window.mindmapSearch.open();
+  const input = window.document.querySelector('.mm-search input');
+  input.value = 'motivation';
+  input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  assert.ok(svg.querySelector('.mm-match-current'), 'fishbone : résultat marqué');
+});
+
+test('renderHtml : barre d\'outils recherche et raccourcis, message find', () => {
+  const html = renderHtml(result, { webview: true });
+  assert.ok(html.includes('id="mm-search-btn"') && html.includes('id="mm-keys-btn"'));
+  assert.ok(html.includes("attachKeyboard('#mindmap'"));
+  assert.ok(html.includes("m.type === 'find'"));
+  const pkg = JSON.parse(readFileSync(new URL('../packages/vscode-extension/package.json', import.meta.url), 'utf8'));
+  const kb = pkg.contributes.keybindings.find((k) => k.command === 'mindmark.find');
+  assert.equal(kb.key, 'ctrl+f');
+  assert.ok(kb.when.includes("activeWebviewPanelId == 'mindmapPreview'"));
+});
+
+test('niveaux : touches 1/2/3 déplient jusqu\'au niveau et replient le reste', () => {
+  const src = ['# R', '## A', '### A1', '#### A1a', '## B', '### B1'].join('\n');
+  for (const layout of ['tree', 'map', 'radial']) {
+    const { svg, state, key } = editableMap(src, layout, false);
+    key('1');
+    assert.deepEqual(textsOf(svg).filter((t) => /^[RAB]/.test(t)).sort(), ['A', 'B', 'R'], layout + ' : niveau 1');
+    key('3');
+    assert.ok(textsOf(svg).includes('A1a'), layout + ' : niveau 3 montre la profondeur 3');
+    key('2');
+    const t = textsOf(svg);
+    assert.ok(t.includes('A1') && t.includes('B1') && !t.includes('A1a'), layout + ' : niveau 2');
+    state.view.expandToLevel(1);
+    assert.ok(!textsOf(svg).includes('A1'), layout + ' : expandToLevel(1)');
+    state.view.destroy();
+  }
+});
