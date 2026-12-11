@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0
+
+- Métriques de la carte (bouton 📊 ou touche `M`) : nœuds, feuilles,
+  profondeur max et moyenne, enfants par nœud, mots par nœud et par
+  feuille, notes, liens, images, blocs de code, répartition par niveau et
+  par branche ; sur la carte entière ou le sous-arbre sélectionné, mises à
+  jour en direct, copiables en markdown
+
 ## 0.2.0
 
 - Raccourcis clavier : sélection au clic, flèches pour passer d'un nœud à

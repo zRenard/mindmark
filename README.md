@@ -28,6 +28,9 @@ node packages/cli/dist/index.js render examples/demo.md -o carte.html
 # Serveur local avec rechargement à chaque sauvegarde
 node packages/cli/dist/index.js serve examples/demo.md
 # puis ouvrir http://localhost:8137
+
+# Métriques de la carte (tableaux markdown, ou --json)
+node packages/cli/dist/index.js stats examples/demo.md
 ```
 
 Pour disposer de la commande `mindmark` globalement pendant le dev :
@@ -91,7 +94,8 @@ Un clic sélectionne un nœud (contour bleu) ; le clavier prend le relais
 | `F2` | renommer |
 | `Suppr` | supprimer la branche (la sélection passe au parent) |
 | `Ctrl+F` ou `/` | rechercher |
-| `Échap` | fermer le menu, l'aide ou la recherche ; sinon désélectionner |
+| `M` | métriques de la carte ou du nœud sélectionné ; aussi bouton **📊** |
+| `Échap` | fermer le menu, l'aide, les métriques ou la recherche ; sinon désélectionner |
 
 Les touches d'édition (`Tab`, `Entrée`, `F2`, `Suppr`) n'agissent que dans
 l'extension et `serve` ; une page générée par `render` reste en lecture
@@ -105,6 +109,29 @@ estompés ; `Entrée` / `Maj+Entrée` (ou `↓` / `↑`) passent d'un résultat 
 l'autre en centrant la vue. Les résultats suivent les modifications du
 fichier. Dans VSCode, `Ctrl+F` est relayé à la carte par la commande
 « Mindmap : rechercher dans la carte » quand elle a le focus.
+
+### Métriques
+
+Le bouton **📊** (ou la touche `M`) ouvre un panneau de métriques : sur la
+carte entière, ou sur le sous-arbre du nœud sélectionné (il suit la
+sélection et les modifications du fichier tant qu'il est ouvert).
+
+- **Structure** : nœuds, feuilles, nœuds internes, branches de 1er niveau,
+  profondeur max, profondeur moyenne des feuilles, nombre moyen d'enfants
+  par nœud interne, nœud qui a le plus d'enfants
+- **Texte** : mots des libellés (total, par nœud, par feuille), libellé le
+  plus long ; notes et mots des notes, comptés à part
+- **Contenu** : liens, images, blocs de code, nœuds colorés, nœuds repliés
+  à l'ouverture
+- **Répartition** : nœuds par niveau (histogramme), et par branche de 1er
+  niveau (nœuds, feuilles, profondeur, mots)
+
+La racine est au niveau 0 (la racine vide qui regroupe plusieurs titres
+`#` n'est pas comptée). Un mot contient au moins une lettre ou un chiffre
+(un emoji seul ne compte pas) ; le texte des blocs de code n'est pas
+compté. Les nœuds cités (le plus long, le plus d'enfants, les branches)
+sont cliquables. **Copier** met les métriques en markdown dans le
+presse-papiers ; la commande CLI `stats` produit le même texte.
 
 ### Export PNG / SVG
 
@@ -263,7 +290,7 @@ qui les définissent.
 ## Structure
 
 - `packages/core` : parsing markdown + frontmatter → données, rendu HTML. Zéro dépendance VSCode.
-- `packages/cli` : commandes `render` et `serve`.
+- `packages/cli` : commandes `render`, `serve` et `stats`.
 - `packages/vscode-extension` : aperçu live dans une webview.
 
 ## Feuille de route
@@ -273,7 +300,7 @@ qui les définissent.
   double-clic, ajout/suppression de nœuds au clic droit, déplacement par
   glisser-déposer, export PNG/SVG, attributs de style par nœud, notes avec
   images
-- **v3 (en cours)** : raccourcis clavier ✓, recherche ✓
+- **v3 (en cours)** : raccourcis clavier ✓, recherche ✓, métriques ✓
 - **Publication** ✓ : extension 0.1.0 sur le
   [Marketplace](https://marketplace.visualstudio.com/items?itemName=zrenard.zrenard-mindmark)
 

@@ -86,6 +86,13 @@ export function activate(context: vscode.ExtensionContext) {
       const msgSub = panel.webview.onDidReceiveMessage(async (msg) => {
         if (!msg) return;
 
+        // Bouton « Copier » du panneau de métriques : presse-papiers système
+        if (msg.type === 'copy' && typeof msg.text === 'string') {
+          await vscode.env.clipboard.writeText(msg.text);
+          vscode.window.setStatusBarMessage('Mindmark : métriques copiées', 2000);
+          return;
+        }
+
         // Clic sur l'icône de lien d'un nœud -> window.open() est bloqué
         // dans une webview, on ouvre nous-mêmes (navigateur pour une URL
         // absolue, éditeur VSCode pour un fichier relatif au document)

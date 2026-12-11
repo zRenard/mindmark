@@ -1398,8 +1398,10 @@ export const RENDERERS_JS: string = String.raw`
   }
   // center : true (toujours), 'ifHidden', ou absent
   function select(line, center) {
+    var changed = line !== selectedLine;
     selectedLine = line;
     paintSelection();
+    if (changed) paintMetrics();
     if (line != null && center) centerOn(line, center === 'ifHidden');
   }
   afterRender.push(paintSelection);
@@ -1503,6 +1505,7 @@ export const RENDERERS_JS: string = String.raw`
     ['Espace', 'plier / déplier la branche'],
     ['1  2  3', 'déplier jusqu’au niveau 1, 2 ou 3 et recentrer'],
     ['Ctrl+F ou /', 'rechercher (Entrée : suivant, Maj+Entrée : précédent)'],
+    ['M', 'métriques de la carte (ou du nœud sélectionné)'],
     ['Échap', 'désélectionner, fermer'],
   ];
   var KEY_HELP_EDIT = [
@@ -1537,6 +1540,192 @@ export const RENDERERS_JS: string = String.raw`
     });
     box.addEventListener('click', closeHelp);
     document.body.appendChild(box);
+  }
+
+  /* Métriques (touche M ou bouton 📊) : carte entière, ou sous-arbre du */
+  /* nœud sélectionné. Recalculées à chaque dessin (édition live, pliage) */
+  /* et à chaque changement de sélection. Le calcul (computeMetrics) et   */
+  /* la copie en markdown viennent du core, embarqués par renderHtml.     */
+  var metrics = { box: null };
+  function fmtNum(v) {
+    return Number.isInteger(v) ? String(v) : v.toFixed(2).replace(/0$/, '').replace('.', ',');
+  }
+  function metricsRoot() {
+    var info = selectedLine != null ? view.index[selectedLine] : null;
+    return info ? info.node : view.root;
+  }
+  function closeMetrics() {
+    if (!metrics.box) return false;
+    metrics.box.remove();
+    metrics.box = null;
+    return true;
+  }
+  function copyText(text, done) {
+    if (window.mindmapCopyText) { window.mindmapCopyText(text); done(true); return; }
+    var fallback = function () {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = false;
+      try { ok = document.execCommand('copy'); } catch (err) { ok = false; }
+      ta.remove();
+      done(ok);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { done(true); }, fallback);
+    } else fallback();
+  }
+  function paintMetrics() {
+    var box = metrics.box;
+    var compute = window.mindmapComputeMetrics;
+    if (!box) return;
+    box.textContent = '';
+    var root = metricsRoot();
+    if (!root || !compute) {
+      box.textContent = 'Métriques indisponibles';
+      return;
+    }
+    var m = compute(root);
+    var whole = root === view.root;
+    var el = function (tag, cls, text) {
+      var e = document.createElement(tag);
+      if (cls) e.className = cls;
+      if (text != null) e.textContent = text;
+      return e;
+    };
+    // nœud remarquable : cliquable, sélectionne et centre le nœud
+    var refEl = function (r, extra) {
+      if (!r) return el('span', null, '—');
+      var a = el('span', r.line != null ? 'mm-metrics-ref' : null, (r.label || '(sans titre)') + (extra ? ' (' + extra + ')' : ''));
+      a.title = r.label;
+      if (r.line != null) {
+        a.addEventListener('click', function () {
+          var rr = renderer();
+          if (rr && rr.reveal) rr.reveal(r.line);
+          select(r.line, true);
+        });
+      }
+      return a;
+    };
+
+    var head = el('div', 'mm-metrics-head');
+    head.appendChild(el('span', 'mm-metrics-title', 'Métriques'));
+    var copy = el('button', null, 'Copier');
+    copy.type = 'button';
+    copy.title = 'Copier les métriques en markdown';
+    copy.addEventListener('click', function () {
+      var fmt = window.mindmapFormatMetrics;
+      if (!fmt) return;
+      var title = whole ? (m.root.label || document.title) : m.root.label;
+      copyText(fmt(m, title), function (ok) {
+        copy.textContent = ok ? 'Copié ✓' : 'Échec';
+        setTimeout(function () { copy.textContent = 'Copier'; }, 1500);
+      });
+    });
+    head.appendChild(copy);
+    var close = el('button', 'mm-metrics-close', '×');
+    close.type = 'button';
+    close.title = 'Fermer (Échap)';
+    close.addEventListener('click', closeMetrics);
+    head.appendChild(close);
+    box.appendChild(head);
+
+    var scope = el('div', 'mm-metrics-scope');
+    if (whole) scope.textContent = 'Carte entière';
+    else {
+      scope.appendChild(document.createTextNode('Sous-arbre : '));
+      scope.appendChild(refEl(m.root));
+    }
+    box.appendChild(scope);
+
+    var section = function (title, rows) {
+      box.appendChild(el('div', 'mm-metrics-section', title));
+      var table = el('table', 'mm-metrics-table');
+      rows.forEach(function (row) {
+        var tr = el('tr');
+        tr.appendChild(el('td', null, row[0]));
+        var td = el('td', 'mm-metrics-value');
+        if (typeof row[1] === 'object') td.appendChild(row[1]);
+        else td.textContent = fmtNum(row[1]);
+        tr.appendChild(td);
+        table.appendChild(tr);
+      });
+      box.appendChild(table);
+    };
+    section('Structure', [
+      ['Nœuds', m.nodes],
+      ['Feuilles', m.leaves],
+      ['Nœuds internes', m.internal],
+      ['Branches de 1er niveau', m.branches],
+      ['Profondeur max', m.maxDepth],
+      ['Profondeur moy. des feuilles', m.avgLeafDepth],
+      ['Enfants par nœud interne', m.avgBranching],
+      ['Le plus d’enfants', refEl(m.maxBranching, m.maxBranching ? m.maxBranching.count : '')],
+    ]);
+    section('Texte', [
+      ['Mots (libellés)', m.words],
+      ['Mots par nœud', m.avgWordsPerNode],
+      ['Mots par feuille', m.avgWordsPerLeaf],
+      ['Libellé le plus long', refEl(m.longest, m.longest ? m.longest.words + ' mots' : '')],
+      ['Notes', m.notes],
+      ['Mots des notes', m.noteWords],
+      ['Mots par note', m.avgWordsPerNote],
+    ]);
+    section('Contenu', [
+      ['Liens', m.links],
+      ['Images', m.images],
+      ['Blocs de code', m.codeBlocks],
+      ['Nœuds colorés', m.colored],
+      ['Repliés à l’ouverture', m.folded],
+    ]);
+
+    // nœuds par niveau : mini-histogramme
+    box.appendChild(el('div', 'mm-metrics-section', 'Nœuds par niveau'));
+    var levels = el('table', 'mm-metrics-table mm-metrics-levels');
+    var maxLevel = Math.max.apply(null, m.levels.concat([1]));
+    m.levels.forEach(function (v, i) {
+      var tr = el('tr');
+      tr.appendChild(el('td', 'mm-metrics-level', 'N' + i));
+      var barCell = el('td', 'mm-metrics-barcell');
+      var bar = el('div', 'mm-metrics-bar');
+      bar.style.width = Math.max(2, Math.round(v / maxLevel * 100)) + '%';
+      barCell.appendChild(bar);
+      tr.appendChild(barCell);
+      tr.appendChild(el('td', 'mm-metrics-value', String(v)));
+      levels.appendChild(tr);
+    });
+    box.appendChild(levels);
+
+    // branches de premier niveau
+    if (m.branchStats.length) {
+      box.appendChild(el('div', 'mm-metrics-section', 'Branches'));
+      var bt = el('table', 'mm-metrics-table mm-metrics-branches');
+      var hr = el('tr');
+      ['Branche', 'Nœuds', 'Feuilles', 'Prof.', 'Mots'].forEach(function (h) { hr.appendChild(el('th', null, h)); });
+      bt.appendChild(hr);
+      m.branchStats.forEach(function (b) {
+        var tr = el('tr');
+        var name = el('td', 'mm-metrics-branch');
+        name.appendChild(refEl(b));
+        tr.appendChild(name);
+        [b.nodes, b.leaves, b.depth, b.words].forEach(function (v) {
+          tr.appendChild(el('td', 'mm-metrics-value', String(v)));
+        });
+        bt.appendChild(tr);
+      });
+      box.appendChild(bt);
+    }
+  }
+  afterRender.push(paintMetrics);
+  function toggleMetrics() {
+    if (closeMetrics()) return;
+    metrics.box = document.createElement('div');
+    metrics.box.className = 'mm-metrics';
+    document.body.appendChild(metrics.box);
+    paintMetrics();
   }
 
   /* Recherche : titres et notes, sans tenir compte de la casse ni des   */
@@ -1681,6 +1870,7 @@ export const RENDERERS_JS: string = String.raw`
     if (mod || e.altKey) return;
     if (e.key === '/') { e.preventDefault(); openSearch(); return; }
     if (e.key === '?') { e.preventDefault(); toggleHelp(); return; }
+    if (e.key === 'm' || e.key === 'M') { e.preventDefault(); toggleMetrics(); return; }
     if (e.key === '1' || e.key === '2' || e.key === '3') {
       e.preventDefault();
       var lr = renderer();
@@ -1690,7 +1880,7 @@ export const RENDERERS_JS: string = String.raw`
     if (e.key === 'Escape') {
       var menu = document.querySelector('.mm-menu');
       if (menu) menu.remove();
-      else if (!closeHelp()) {
+      else if (!closeHelp() && !closeMetrics()) {
         if (search.box) closeSearch();
         else select(null);
       }
@@ -2090,6 +2280,7 @@ export const RENDERERS_JS: string = String.raw`
 
   window.mindmapSearch = { open: openSearch, close: closeSearch };
   window.mindmapKeys = { toggleHelp: toggleHelp, select: function (line) { select(line, true); } };
+  window.mindmapMetrics = { toggle: toggleMetrics, close: closeMetrics };
 
   window.createMindmapRenderer = function (layout, selector) {
     if (layout === 'map') return mapRenderer(selector);

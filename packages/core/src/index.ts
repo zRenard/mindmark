@@ -3,6 +3,10 @@ import { buildTree, collectReferences, renderNoteHtml, MindmapNode } from './tre
 export type { MindmapNode };
 import matter from 'gray-matter';
 import { RENDERERS_JS } from './renderers';
+import { computeMetrics, formatMetricsMarkdown } from './metrics';
+
+export { computeMetrics, formatMetricsMarkdown };
+export type { MindmapMetrics, MetricsRef, BranchMetrics } from './metrics';
 import { D3_JS } from './d3.generated';
 
 /** Dispositions disponibles pour la vue */
@@ -544,10 +548,47 @@ ${base}
     display: inline-block; min-width: 86px; margin-right: 8px; font: 11px monospace;
     padding: 0 4px; border-radius: 4px; background: #eaeef2;
   }
+  /* métriques de la carte ou du sous-arbre sélectionné */
+  .mm-metrics {
+    position: fixed; top: 46px; right: 10px; z-index: 16; width: 320px;
+    max-height: calc(100vh - 60px); overflow: auto; padding: 8px 12px 10px;
+    background: #ffffff; color: #24292e; border: 1px solid #d0d7de; border-radius: 8px;
+    box-shadow: 0 6px 18px rgba(0,0,0,0.25); font: 12px/1.5 sans-serif; cursor: default;
+  }
+  .mm-metrics-head { display: flex; align-items: center; gap: 6px; }
+  .mm-metrics-title { flex: 1; font-weight: 600; font-size: 13px; }
+  .mm-metrics-head button {
+    all: unset; cursor: pointer; padding: 1px 8px; border-radius: 4px;
+    border: 1px solid #d0d7de; font: 11px sans-serif;
+  }
+  .mm-metrics-head button.mm-metrics-close { border: none; font: 16px/1 sans-serif; padding: 2px 6px; }
+  .mm-metrics-head button:hover { background: #eaeef2; }
+  .mm-metrics-scope { opacity: 0.75; margin-bottom: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mm-metrics-section {
+    margin-top: 8px; padding-bottom: 2px; border-bottom: 1px solid #d0d7de;
+    font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; opacity: 0.8;
+  }
+  .mm-metrics-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+  .mm-metrics-table td, .mm-metrics-table th { padding: 1px 0; vertical-align: top; }
+  .mm-metrics-table th { font-weight: 600; text-align: right; opacity: 0.75; }
+  .mm-metrics-table th:first-child { text-align: left; width: 40%; padding-left: 0; }
+  .mm-metrics-value { text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mm-metrics-ref { cursor: pointer; color: #1971c2; }
+  .mm-metrics-ref:hover { text-decoration: underline; }
+  .mm-metrics-branch { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mm-metrics-table td:first-child { width: 58%; }
+  .mm-metrics-table td.mm-metrics-level { width: 28px; opacity: 0.75; }
+  .mm-metrics-table td.mm-metrics-barcell { padding: 3px 6px; }
+  .mm-metrics-levels td.mm-metrics-value { width: 40px; }
+  .mm-metrics-branches td:first-child { width: 40%; }
+  .mm-metrics-branches th, .mm-metrics-branches td.mm-metrics-value { padding-left: 6px; }
+  .mm-metrics-branches th { font-size: 10px; }
+  .mm-metrics-bar { height: 8px; border-radius: 3px; background: #4c6ef5; }
   @media (prefers-color-scheme: dark) {
-    .mm-search, .mm-help { background: #2d2d2d; color: #d4d4d4; border-color: #454545; }
-    .mm-search input { border-color: #454545; }
-    .mm-search button:hover, .mm-help kbd { background: #3c3c3c; }
+    .mm-search, .mm-help, .mm-metrics { background: #2d2d2d; color: #d4d4d4; border-color: #454545; }
+    .mm-search input, .mm-metrics-head button, .mm-metrics-section { border-color: #454545; }
+    .mm-search button:hover, .mm-help kbd, .mm-metrics-head button:hover { background: #3c3c3c; }
+    .mm-metrics-ref { color: #4dabf7; }
   }
   /* glisser-déposer : nœud déplacé, cible, étiquette qui suit la souris */
   .mm-dragging { opacity: 0.4; }
@@ -644,12 +685,17 @@ ${base}
 </head>
 <body>
 <svg id="mindmap"></svg>
-<div class="mm-toolbar"><button type="button" class="mm-level" data-level="1" title="Déplier jusqu'au niveau 1 et recentrer (1)">N1</button> <button type="button" class="mm-level" data-level="2" title="Déplier jusqu'au niveau 2 et recentrer (2)">N2</button> <button type="button" class="mm-level" data-level="3" title="Déplier jusqu'au niveau 3 et recentrer (3)">N3</button> <button type="button" id="mm-search-btn" title="Rechercher (Ctrl+F)">🔍</button> <button type="button" id="mm-keys-btn" title="Raccourcis clavier (?)">⌨</button> <button type="button" id="mm-export" title="Exporter la carte entière">⤓ Exporter</button></div>
+<div class="mm-toolbar"><button type="button" class="mm-level" data-level="1" title="Déplier jusqu'au niveau 1 et recentrer (1)">N1</button> <button type="button" class="mm-level" data-level="2" title="Déplier jusqu'au niveau 2 et recentrer (2)">N2</button> <button type="button" class="mm-level" data-level="3" title="Déplier jusqu'au niveau 3 et recentrer (3)">N3</button> <button type="button" id="mm-search-btn" title="Rechercher (Ctrl+F)">🔍</button> <button type="button" id="mm-metrics-btn" title="Métriques de la carte ou du nœud sélectionné (M)">📊</button> <button type="button" id="mm-keys-btn" title="Raccourcis clavier (?)">⌨</button> <button type="button" id="mm-export" title="Exporter la carte entière">⤓ Exporter</button></div>
 <script>
 ${D3_JS}
 </script>
 <script>
 ${RENDERERS_JS}
+</script>
+<script>
+  // calcul des métriques et copie en markdown : mêmes fonctions que le core
+  window.mindmapComputeMetrics = ${computeMetrics.toString()};
+  window.mindmapFormatMetrics = ${formatMetricsMarkdown.toString()};
 </script>
 <script>
   const DATA = ${payload};
@@ -677,6 +723,8 @@ ${RENDERERS_JS}
     // window.open() est bloqué dans une webview VSCode : on relaie
     // l'ouverture d'un lien à l'extension (vscode.env.openExternal côté hôte)
     window.mindmapOpenLink = (href) => vscodeApi.postMessage({ type: 'openLink', href });
+    // presse-papiers : relayé à l'extension (vscode.env.clipboard)
+    window.mindmapCopyText = (text) => vscodeApi.postMessage({ type: 'copy', text });
   }
 
   // Édition depuis la vue : réécrit le markdown (buffer VSCode via
@@ -715,6 +763,10 @@ ${RENDERERS_JS}
   document.querySelectorAll('.mm-level').forEach((b) => b.addEventListener('click', () => {
     if (renderer && renderer.expandToLevel) renderer.expandToLevel(Number(b.dataset.level));
   }));
+  document.getElementById('mm-metrics-btn').addEventListener('click', (e) => {
+    e.stopPropagation();
+    window.mindmapMetrics.toggle();
+  });
   document.getElementById('mm-keys-btn').addEventListener('click', (e) => {
     e.stopPropagation();
     window.mindmapKeys.toggleHelp();

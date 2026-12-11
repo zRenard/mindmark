@@ -9,7 +9,7 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const { JSDOM } = require('jsdom');
-const { parse, renderHtml, renameLine, nodeEdit } = require('@mindmark/core');
+const { parse, renderHtml, renameLine, nodeEdit, computeMetrics, formatMetricsMarkdown } = require('@mindmark/core');
 const { RENDERERS_JS } = require('@mindmark/core/dist/renderers.js');
 
 const EXAMPLES = new URL('../examples/', import.meta.url);
@@ -1651,4 +1651,119 @@ test('niveaux : touches 1/2/3 déplient jusqu\'au niveau et replient le reste', 
     assert.ok(!textsOf(svg).includes('A1'), layout + ' : expandToLevel(1)');
     state.view.destroy();
   }
+});
+
+test('métriques : structure, texte, contenu, répartition', () => {
+  const src = [
+    '# Racine <!-- {"color": "#f03e3e"} -->',
+    '## A [lien](https://x.y)',
+    'Une note de cinq mots.',
+    '### A1 un deux',
+    '### A2',
+    '#### A2a',
+    '## B <!-- {"fold": true} -->',
+    '- b1 🧠',
+    '- b2',
+    '```js',
+    'code ici',
+    '```',
+  ].join('\n');
+  const m = computeMetrics(parse(src).root);
+  assert.equal(m.root.label, 'Racine');
+  assert.equal(m.nodes, 9);
+  assert.equal(m.leaves, 5, 'A1, A2a, b1, b2, bloc de code');
+  assert.equal(m.internal, 4);
+  assert.equal(m.branches, 2);
+  assert.equal(m.maxDepth, 3);
+  assert.deepEqual(m.levels, [1, 2, 5, 1]);
+  assert.equal(m.avgLeafDepth, 2.2);
+  assert.equal(m.avgBranching, 2);
+  assert.equal(m.maxBranching.label, 'B');
+  assert.equal(m.maxBranching.count, 3);
+  assert.equal(m.codeBlocks, 1);
+  assert.equal(m.words, 11, 'blocs de code et emojis exclus');
+  assert.equal(m.avgWordsPerNode, 1.38);
+  assert.equal(m.longest.label, 'A1 un deux');
+  assert.equal(m.longest.line, 3);
+  assert.equal(m.notes, 1);
+  assert.equal(m.noteWords, 5);
+  assert.equal(m.links, 1);
+  assert.equal(m.colored, 1);
+  assert.equal(m.folded, 1);
+  assert.deepEqual(m.branchStats.map((b) => [b.label, b.nodes, b.leaves, b.depth]),
+    [['A lien', 4, 2, 2], ['B', 4, 3, 1]]);
+
+  // racine virtuelle (plusieurs titres de 1er niveau) : non comptée
+  const v = computeMetrics(parse('# X\n## X1\n# Y').root);
+  assert.equal(v.nodes, 3);
+  assert.deepEqual(v.levels, [0, 2, 1]);
+  assert.equal(v.branches, 2);
+  // sous-arbre : sa tête est au niveau 0
+  const sub = computeMetrics(parse(src).root.children[0]);
+  assert.equal(sub.nodes, 4);
+  assert.equal(sub.maxDepth, 2);
+
+  const md = formatMetricsMarkdown(m, 'Démo');
+  assert.ok(md.startsWith('## Métriques : Démo'));
+  assert.ok(md.includes('| Nœuds | 9 |') && md.includes('| Profondeur moyenne des feuilles | 2,2 |'));
+  assert.ok(md.includes('| A lien | 4 | 2 | 2 |'));
+});
+
+test('métriques : panneau (M, bouton), sous-arbre sélectionné, live, copie', () => {
+  const { window, state, key, press } = editableMap(KEY_SRC);
+  window.mindmapComputeMetrics = computeMetrics;
+  window.mindmapFormatMetrics = formatMetricsMarkdown;
+  const panel = () => window.document.querySelector('.mm-metrics');
+  const value = (label) => {
+    const row = [...panel().querySelectorAll('tr')].find((tr) => tr.firstChild.textContent === label);
+    return row && row.lastChild.textContent;
+  };
+  key('m');
+  assert.ok(panel(), 'M ouvre le panneau');
+  assert.ok(panel().textContent.includes('Carte entière'));
+  assert.equal(value('Nœuds'), '5');
+  assert.equal(value('Profondeur max'), '2');
+
+  press('A');
+  assert.ok(panel().textContent.includes('Sous-arbre'), 'suit la sélection');
+  assert.equal(value('Nœuds'), '3');
+
+  // édition live : recalcul
+  state.src = state.src.replace('### A2', '### A2\n### A3');
+  state.view.setData(parse(state.src).root, {});
+  assert.equal(value('Nœuds'), '4');
+
+  // nœud remarquable cliquable -> sélection
+  const ref = [...panel().querySelectorAll('.mm-metrics-ref')].find((e) => e.textContent.startsWith('A1'));
+  ref.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  assert.equal(value('Nœuds'), '1', 'sous-arbre de A1');
+
+  let copied = null;
+  window.mindmapCopyText = (t) => { copied = t; };
+  const btn = [...panel().querySelectorAll('button')].find((b) => b.textContent === 'Copier');
+  btn.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  assert.ok(copied.startsWith('## Métriques : A1'));
+
+  key('Escape');
+  assert.equal(panel(), null, 'Échap ferme le panneau');
+  key('M');
+  assert.ok(panel());
+  key('m');
+  assert.equal(panel(), null, 'M referme');
+  state.view.destroy();
+});
+
+test('renderHtml : bouton métriques et fonctions embarquées', () => {
+  const html = renderHtml(result, { webview: true });
+  assert.ok(html.includes('id="mm-metrics-btn"'));
+  assert.ok(html.includes('window.mindmapComputeMetrics = function computeMetrics('));
+  assert.ok(html.includes('window.mindmapFormatMetrics = function formatMetricsMarkdown('));
+  assert.ok(html.includes("type: 'copy'"));
+  // le script embarqué s'exécute seul (fonctions autonomes)
+  const script = /<script>([^<]*mindmapComputeMetrics[^]*?)<\/script>/.exec(html)[1];
+  const window = {};
+  new Function('window', script)(window);
+  const m = window.mindmapComputeMetrics(JSON.parse(JSON.stringify(result.root)));
+  assert.ok(window.mindmapFormatMetrics(m).includes('| Nœuds | ' + m.nodes + ' |'));
+  assert.equal(m.nodes, computeMetrics(result.root).nodes);
 });

@@ -2,7 +2,7 @@
   "name": "zrenard-mindmark",
   "displayName": "Mindmark (zRenard)",
   "description": "Vue mindmap en direct de vos fichiers markdown, éditable depuis la carte : renommer, ajouter, déplacer, colorer, exporter en PNG/SVG.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "license": "MIT",
   "repository": {
     "type": "git",

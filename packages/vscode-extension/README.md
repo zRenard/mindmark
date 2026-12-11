@@ -43,6 +43,15 @@ niveau choisi, replient le reste et la recentrent.
 sans tenir compte des accents : les branches repliées qui contiennent un
 résultat s'ouvrent, `Entrée` passe au suivant.
 
+## Métriques
+
+Le bouton 📊 (ou la touche `M`) affiche les métriques de la carte, ou du
+sous-arbre du nœud sélectionné : nœuds, feuilles, profondeur max et
+moyenne, nombre moyen d'enfants, mots par nœud et par feuille, notes,
+liens, images, blocs de code, répartition par niveau et par branche. Le
+panneau se met à jour pendant la frappe ; **Copier** les place en markdown
+dans le presse-papiers.
+
 ## Dispositions et apparence
 
 Dans le frontmatter du fichier :

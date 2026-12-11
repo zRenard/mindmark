@@ -5,7 +5,7 @@ import { createServer, ServerResponse } from 'node:http';
 import { resolve, basename, dirname, extname, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import chokidar from 'chokidar';
-import { parse, renderHtml, nodeEdit } from '@mindmark/core';
+import { parse, renderHtml, nodeEdit, computeMetrics, formatMetricsMarkdown } from '@mindmark/core';
 
 /** Types des images servies par `serve` (notes : ![](images/x.png)) */
 const IMAGE_TYPES: Record<string, string> = {
@@ -62,6 +62,19 @@ program
     const baseHref = dirname(out) === dirname(src) ? undefined : pathToFileURL(dirname(src)).href + '/';
     writeFileSync(out, renderHtml(result, { baseHref }));
     console.log(`Mindmap generee : ${out}`);
+  });
+
+program
+  .command('stats')
+  .argument('<fichier>', 'fichier markdown source')
+  .option('--json', 'sortie JSON au lieu du markdown')
+  .description('Affiche les metriques de la carte (noeuds, feuilles, profondeur, mots...)')
+  .action((fichier: string, opts: { json?: boolean }) => {
+    const result = parse(readFileSync(resolve(fichier), 'utf8'));
+    const metrics = computeMetrics(result.root);
+    process.stdout.write(
+      opts.json ? JSON.stringify(metrics, null, 2) + '\n' : formatMetricsMarkdown(metrics, result.title),
+    );
   });
 
 program
