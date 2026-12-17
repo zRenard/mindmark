@@ -9,8 +9,9 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const { JSDOM } = require('jsdom');
-const { parse, renderHtml, renameLine, nodeEdit, computeMetrics, formatMetricsMarkdown } = require('@mindmark/core');
+const { parse, renderHtml, renameLine, nodeEdit, computeMetrics, formatMetricsMarkdown, updateSavedViews } = require('@mindmark/core');
 const { RENDERERS_JS } = require('@mindmark/core/dist/renderers.js');
+const { VIEW_STATE_JS } = require('@mindmark/core/dist/view-state.js');
 
 const EXAMPLES = new URL('../examples/', import.meta.url);
 const D3_DIST = new URL('../node_modules/d3/dist/d3.min.js', import.meta.url);
@@ -49,6 +50,335 @@ const clickOn = (window, svg, label) => {
   assert.ok(txt, 'nœud "' + label + '" présent');
   txt.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
 };
+
+test('focus et filtres : conservent le contexte et les descendants correspondants', () => {
+  const { window } = makeDom();
+  window.eval(VIEW_STATE_JS);
+  const root = parse('# Projet\n## Alpha\n- [ ] Réviser\n  - Détail\n- [x] Livré\n## Bêta\n### Divers\n').root;
+  const state = { focus: JSON.stringify([['Projet', 0], ['Alpha', 0]]), keyword: '', checkbox: 'all' };
+  const prepare = () => window.mindmapViewState.prepare(root, state);
+  const labels = (n) => [n.content.replace(/<[^>]*>/g, ''), ...n.children.flatMap(labels)];
+  assert.deepEqual(labels(prepare()), ['Projet', 'Alpha', '[ ] Réviser', 'Détail', '[x] Livré']);
+  state.focus = null;
+  state.checkbox = 'todo';
+  assert.deepEqual(labels(prepare()), ['Projet', 'Alpha', '[ ] Réviser', 'Détail']);
+  state.keyword = 'reviser';
+  assert.deepEqual(labels(prepare()), ['Projet', 'Alpha', '[ ] Réviser', 'Détail']);
+  state.keyword = 'absent';
+  assert.deepEqual(labels(prepare()), ['Projet']);
+  state.keyword = '';
+  state.checkbox = 'done';
+  assert.deepEqual(labels(prepare()), ['Projet', 'Alpha', '[x] Livré']);
+  state.focus = 'introuvable';
+  prepare();
+  assert.equal(state.focus, null);
+  assert.equal(state.missingFocus, true);
+  const withNote = parse('# Projet\n## Alpha\nUne note sur l’équipe.\n### Détail\n## Bêta\n').root;
+  assert.deepEqual(labels(window.mindmapViewState.prepare(withNote, {
+    focus: null, keyword: 'equipe', checkbox: 'all',
+  })), ['Projet', 'Alpha', 'Détail']);
+});
+
+test('les clés de pliage restent stables quand des frères homonymes sont filtrés', () => {
+  const { window } = makeDom();
+  window.eval(VIEW_STATE_JS);
+  const root = parse('# Racine\n## Même\n### Premier\n## Même\n### Second\n').root;
+  const filtered = window.mindmapViewState.prepare(root, { keyword: 'second', checkbox: 'all', focus: null });
+  const key = JSON.stringify([['Racine', 0], ['Même', 1]]);
+  assert.equal(filtered.children[0].payload.viewKey, key);
+  for (const layout of ['tree', 'map', 'radial']) {
+    const renderer = window.createMindmapRenderer(layout, '#mindmap');
+    renderer.setData(filtered, {});
+    const line = Number(filtered.children[0].payload.lines.split(',')[0]);
+    renderer.toggleFold(line);
+    assert.deepEqual(Array.from(renderer.getFolds()), [key]);
+    renderer.setData(window.mindmapViewState.prepare(root, { keyword: '', checkbox: 'all', focus: null }), {});
+    assert.ok(!textsOf(window.document.querySelector('#mindmap')).includes('Second'));
+    renderer.destroy();
+  }
+});
+
+test('vues enregistrées : YAML compact, migration JSON et préservation du frontmatter', () => {
+  const view = { name: 'Travail', layout: 'map', direction: 'left', folded: ['R/A'], focus: 'R/A', keyword: 'équipe', checkbox: 'todo' };
+  const original = '---\r\ntitle: "R" # commentaire\r\nmindmap:\r\n  layout: tree\r\n---\r\n# R\r\n## A\r\n';
+  const saved = updateSavedViews(original, [view]);
+  assert.equal(saved.replace(/mindmarkViews:\r\n(?: +[^\r\n]*\r\n)+/, ''), original);
+  assert.deepEqual(parse(saved).views, [view]);
+  const changed = updateSavedViews(saved, [{ ...view, keyword: 'autre' }]);
+  assert.equal(parse(changed).views[0].keyword, 'autre');
+  assert.equal(changed.replace(/mindmarkViews:\r\n(?: +[^\r\n]*\r\n)+/, ''), original);
+  const withoutHeader = updateSavedViews('# R\n', [view]);
+  assert.equal(parse(withoutHeader).root.content, 'R');
+  const withBom = '\uFEFF---\ntitle: T\n---\n# R\n';
+  assert.equal(updateSavedViews(withBom, [view]).replace(/mindmarkViews:\n(?: +[^\n]*\n)+/, ''), withBom);
+  assert.throws(() => updateSavedViews('---\n{title: T}\n---\n# R\n', [view]));
+  assert.throws(() => updateSavedViews('---\r\ntitle: R\n---\r\n# R\r\n', [view]), /fins de ligne mixtes/);
+  assert.throws(() => updateSavedViews('---\nmindmarkViews:\n  - name: autre # conserver\n---\n# R\n', [view]), /commentaires/);
+  assert.throws(() => updateSavedViews("---\nmindmarkViews:\n  - name: l'été # garder\n---\n# R\n", [view]), /commentaires/);
+  assert.throws(() => updateSavedViews('---\nmindmarkViews:\n  - name: autre\n    custom: garder\n---\n# R\n', [view]), /propriétés inconnues/);
+
+  const key = (...parts) => JSON.stringify(parts.map((part) => typeof part === 'string' ? [part, 0] : part));
+  const rich = {
+    name: 'Vue #1', layout: 'map', direction: 'right', checkbox: 'all', keyword: '', focus: key('Racine', 'A/B'),
+    folded: Array.from({ length: 20 }, (_, i) => key('Racine', 'Branche ' + i))
+      .concat([key('Racine', ['Même', 1], 'Enfant: # spécial'), key('Racine')]),
+  };
+  const legacy = '---\ntitle: R # commentaire\nmindmarkViews: ' + JSON.stringify([rich]) +
+    '\n# conserver ce commentaire\nauthor: Test\n---\n# R\n';
+  assert.deepEqual(parse(legacy).views, [rich], 'les anciennes vues restent lisibles');
+  const compact = updateSavedViews(legacy, parse(legacy).views);
+  assert.deepEqual(parse(compact).views, [rich]);
+  assert.ok(compact.includes('    root: "Racine"\n'));
+  assert.ok(compact.includes('      - "Branche 0"\n'));
+  assert.ok(compact.includes('      - [["Même",1],"Enfant: # spécial"]\n'));
+  assert.ok(!compact.includes('    checkbox:') && !compact.includes('    keyword:') && !compact.includes('    direction:'));
+  assert.ok(compact.length < legacy.length * 0.7, 'format réduit de plus de 30 %');
+  assert.ok(compact.includes('# conserver ce commentaire\nauthor: Test'));
+  const updated = updateSavedViews(compact, [{ ...rich, name: 'Autre' }]);
+  assert.equal(parse(updated).views[0].name, 'Autre');
+  assert.ok(updated.includes('# conserver ce commentaire\nauthor: Test'));
+  const second = { ...view, name: 'Second', folded: [key(['Racine', 1], 'A"B')], focus: null };
+  assert.deepEqual(parse(updateSavedViews(compact, [rich, second])).views, [rich, second]);
+  assert.deepEqual(parse(updateSavedViews(compact, [])).views, []);
+  assert.throws(() => parse('---\nmindmarkViews:\n  - name: Vue\n    root: R\n    folded:\n      - [A, [B, -1]]\n---\n# R\n'), /chemin de vue invalide/);
+});
+
+test('vues enregistrées : priorités facultatives et validation', () => {
+  const view = { name: 'Priorités', layout: 'tree', direction: 'right', folded: [], focus: null,
+    keyword: '', checkbox: 'all', priorities: [1, 3] };
+  const saved = updateSavedViews('# R\n', [view]);
+  assert.match(saved, /priorities: \[1,3\]/);
+  assert.deepEqual(parse(saved).views, [view]);
+  assert.deepEqual(parse(updateSavedViews(saved, [{ ...view, priorities: [] }])).views,
+    [{ name: 'Priorités', layout: 'tree', direction: 'right', folded: [], focus: null, keyword: '', checkbox: 'all' }]);
+  assert.throws(() => updateSavedViews('# R\n', [{ ...view, priorities: [1, 1] }]));
+  assert.throws(() => updateSavedViews('# R\n', [{ ...view, priorities: [6] }]));
+});
+
+test('extension : vues locales persistantes, héritage et suppression sans modification du document', async () => {
+  const Module = require('node:module');
+  const handlers = {}, messages = [], errors = [];
+  const legacyView = { name: 'Ancienne', layout: 'map', direction: 'right', folded: [], focus: null, keyword: '', checkbox: 'all' };
+  let source = '---\nmindmarkViews: ' + JSON.stringify([legacyView]) + '\n---\n# Racine\n## Alpha\n';
+  const original = source;
+  const storage = new Map();
+  let failUpdate = false;
+  const workspaceState = {
+    get: (key) => storage.get(key),
+    update: async (key, value) => {
+      if (failUpdate) throw new Error('Stockage indisponible');
+      storage.set(key, value);
+    },
+  };
+  let dispose;
+  const doc = {
+    uri: { toString: () => 'file:///test.md' }, fileName: 'test.md', languageId: 'markdown',
+    getText: () => source,
+  };
+  const disposable = { dispose() {} };
+  const panel = {
+    webview: {
+      cspSource: 'test:', asWebviewUri: () => ({ toString: () => 'test:' }),
+      onDidReceiveMessage(fn) { handlers.message = fn; return disposable; },
+      postMessage(msg) { messages.push(msg); },
+    },
+    onDidDispose(fn) { dispose = fn; }, reveal() {},
+  };
+  const vscode = {
+    commands: { registerCommand(name, fn) { handlers[name] = fn; return disposable; } },
+    window: {
+      activeTextEditor: { document: doc }, createWebviewPanel: () => panel,
+      onDidChangeTextEditorSelection: () => disposable,
+      showErrorMessage: (message) => errors.push(message),
+    },
+    workspace: {
+      workspaceFolders: [], onDidChangeTextDocument(fn) { handlers.change = fn; return disposable; },
+    },
+    Uri: { joinPath: () => ({ toString: () => 'test:' }) },
+    ViewColumn: { Beside: 2 },
+  };
+  const load = Module._load;
+  let extension;
+  try {
+    Module._load = function (id, ...args) { return id === 'vscode' ? vscode : load.call(this, id, ...args); };
+    extension = require('../packages/vscode-extension/dist/extension.js');
+  } finally {
+    Module._load = load;
+  }
+  extension.activate({ subscriptions: [], workspaceState });
+  handlers['mindmark.showPreview']();
+  assert.ok(panel.webview.html.includes('"name":"Ancienne"'), 'ancienne vue disponible à l’ouverture');
+  const view = { name: 'Travail', layout: 'tree', direction: 'right', folded: [], focus: null, keyword: '', checkbox: 'all' };
+  await handlers.message({ type: 'savedView', action: 'save', view });
+  assert.equal(source, original, 'aucune écriture dans le document');
+  assert.deepEqual(messages.at(-1).views, [legacyView, view]);
+  assert.equal(messages.at(-1).type, 'savedViewResult');
+  source = original + '\nTexte ajouté\n';
+  handlers.change({ document: doc });
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.deepEqual(messages.at(-1).views, [legacyView, view], 'les modifications du fichier conservent les vues locales');
+  dispose();
+  extension.activate({ subscriptions: [], workspaceState });
+  handlers['mindmark.showPreview']();
+  assert.ok(panel.webview.html.includes('"name":"Travail"'), 'vue restaurée après réactivation');
+  const replacement = { ...view, keyword: 'modifiée' };
+  await handlers.message({ type: 'savedView', action: 'save', view: replacement });
+  assert.deepEqual(messages.at(-1).views, [legacyView, replacement], 'une vue locale de même nom est remplacée');
+  await handlers.message({ type: 'savedView', action: 'delete', view: { name: 'Travail' } });
+  await handlers.message({ type: 'savedView', action: 'delete', view: { name: 'Ancienne' } });
+  assert.equal(source, original + '\nTexte ajouté\n');
+  assert.deepEqual(messages.at(-1).views, []);
+  dispose();
+  handlers['mindmark.showPreview']();
+  assert.ok(!panel.webview.html.includes('"name":"Ancienne"'), 'vue héritée supprimée localement ne réapparaît pas');
+  await handlers.message({ type: 'savedView', action: 'save', view: { name: 'Invalide' } });
+  assert.equal(errors.length, 1);
+  assert.ok(messages.at(-1).error);
+  failUpdate = true;
+  await handlers.message({ type: 'savedView', action: 'save', view });
+  assert.match(messages.at(-1).error, /Stockage indisponible/);
+  assert.deepEqual(storage.get('mindmark.savedViews:file:///test.md'), []);
+});
+
+test('interface : focus, filtres et capture de vue fonctionnent dans les quatre dispositions', () => {
+  const { VirtualConsole } = require('jsdom');
+  for (const layout of ['tree', 'map', 'radial', 'fishbone']) {
+    const messages = [], errors = [];
+    const source = '---\nmindmap:\n  layout: ' + layout + '\n---\n# Projet\n## Alpha <!-- {"fold": true} -->\n### Détail\n## Bêta\n';
+    const virtualConsole = new VirtualConsole();
+    virtualConsole.on('jsdomError', (err) => errors.push(err.message));
+    const dom = new JSDOM(renderHtml(parse(source), { webview: true }), {
+      runScripts: 'dangerously', pretendToBeVisual: true, virtualConsole,
+      beforeParse(window) {
+        window.SVGElement.prototype.getBBox = () => ({ x: -200, y: -150, width: 400, height: 300 });
+        Object.defineProperty(window.SVGElement.prototype, 'width', { value: { baseVal: { value: 800 } } });
+        Object.defineProperty(window.SVGElement.prototype, 'height', { value: { baseVal: { value: 600 } } });
+        window.HTMLCanvasElement.prototype.getContext = () => ({ measureText: (s) => ({ width: s.length * 7 }) });
+        window.acquireVsCodeApi = () => ({ postMessage: (msg) => messages.push(msg) });
+      },
+    });
+    const { window } = dom, doc = window.document, svg = doc.querySelector('#mindmap');
+    assert.deepEqual(errors, [], layout + ': scripts exécutés');
+    const viewButton = doc.querySelector('#mm-view-btn');
+    const panel = doc.querySelector('#mm-view-panel');
+    viewButton.click();
+    assert.equal(viewButton.getAttribute('aria-expanded'), 'true');
+    assert.ok(panel.classList.contains('open'));
+    doc.querySelector('#mm-filter-keyword').dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    assert.equal(viewButton.getAttribute('aria-expanded'), 'false');
+    assert.ok(!panel.classList.contains('open'));
+    assert.equal(doc.activeElement, viewButton);
+    viewButton.click();
+    doc.querySelector('#mm-view-close').click();
+    assert.ok(!panel.classList.contains('open'));
+    assert.equal(viewButton.getAttribute('aria-expanded'), 'false');
+    const alpha = [...svg.querySelectorAll('text')].find((t) => t.textContent === 'Alpha');
+    alpha.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true, button: 0 }));
+    doc.querySelector('#mm-focus').click();
+    assert.ok(!textsOf(svg).includes('Bêta'), layout + ': focus');
+    doc.querySelector('#mm-focus-clear').click();
+    assert.ok(textsOf(svg).includes('Bêta'), layout + ': focus retiré');
+    const keyword = doc.querySelector('#mm-filter-keyword');
+    keyword.value = 'bêta';
+    keyword.dispatchEvent(new window.Event('input', { bubbles: true }));
+    assert.ok(!textsOf(svg).includes('Alpha'), layout + ': filtre');
+    doc.querySelector('#mm-view-name').value = 'Test';
+    doc.querySelector('#mm-view-save').click();
+    const msg = messages.at(-1);
+    assert.equal(msg.type, 'savedView');
+    assert.equal(msg.view.layout, layout);
+    assert.equal(msg.view.keyword, 'bêta');
+    window.dispatchEvent(new window.MessageEvent('message', { data: { type: 'savedViewResult', views: [msg.view] } }));
+    keyword.value = '';
+    keyword.dispatchEvent(new window.Event('input', { bubbles: true }));
+    const list = doc.querySelector('#mm-view-list');
+    list.value = 'Test';
+    doc.querySelector('#mm-view-apply').click();
+    assert.equal(keyword.value, 'bêta', layout + ': filtre restauré');
+    assert.ok(!textsOf(svg).includes('Alpha'), layout + ': vue restaurée');
+    const foldedView = {
+      ...msg.view, name: 'Pliée', layout: layout === 'map' ? 'tree' : 'map', direction: 'left', keyword: '',
+      folded: [JSON.stringify([['Projet', 0], ['Alpha', 0]])], focus: null,
+    };
+    window.dispatchEvent(new window.MessageEvent('message', { data: { type: 'savedViewResult', views: [foldedView] } }));
+    list.value = 'Pliée';
+    doc.querySelector('#mm-view-apply').click();
+    assert.equal(doc.querySelector('#mm-view-layout').value, foldedView.layout, layout + ': disposition restaurée');
+    assert.equal(doc.querySelector('#mm-view-direction').value, 'left', layout + ': direction restaurée');
+    assert.ok(textsOf(svg).includes('Alpha'), layout + ': branche présente');
+    assert.ok(!textsOf(svg).includes('Détail'), layout + ': pliage restauré après changement de disposition');
+    const unfoldedView = { ...foldedView, name: 'Dépliée', keyword: 'bêta', folded: [] };
+    window.dispatchEvent(new window.MessageEvent('message', { data: { type: 'savedViewResult', views: [unfoldedView] } }));
+    list.value = 'Dépliée';
+    doc.querySelector('#mm-view-apply').click();
+    doc.querySelector('#mm-filter-clear').click();
+    assert.ok(textsOf(svg).includes('Détail'), layout + ': branche masquée restaurée dépliée');
+    dom.window.close();
+  }
+});
+
+test('filtre de priorité : mise en évidence, combinaison et restauration des vues', () => {
+  const { VirtualConsole } = require('jsdom');
+  for (const layout of ['tree', 'map', 'radial', 'fishbone']) {
+    const messages = [], errors = [], virtualConsole = new VirtualConsole();
+    virtualConsole.on('jsdomError', (err) => errors.push(err.message));
+    const source = '---\nmindmap:\n  layout: ' + layout + '\n---\n# Projet\n' +
+      '## Alpha <!-- {"priority":1} -->\n### Détail <!-- {"priority":3} -->\n## Bêta <!-- {"priority":2} -->\n## Sans priorité\n';
+    const dom = new JSDOM(renderHtml(parse(source), { webview: true }), {
+      runScripts: 'dangerously', pretendToBeVisual: true, virtualConsole,
+      beforeParse(window) {
+        window.SVGElement.prototype.getBBox = () => ({ x: -200, y: -150, width: 400, height: 300 });
+        Object.defineProperty(window.SVGElement.prototype, 'width', { value: { baseVal: { value: 800 } } });
+        Object.defineProperty(window.SVGElement.prototype, 'height', { value: { baseVal: { value: 600 } } });
+        window.HTMLCanvasElement.prototype.getContext = () => ({ measureText: (s) => ({ width: s.length * 7 }) });
+        window.acquireVsCodeApi = () => ({ postMessage: (msg) => messages.push(msg) });
+      },
+    });
+    const { window } = dom, doc = window.document, svg = doc.querySelector('#mindmap');
+    const group = (name) => [...svg.querySelectorAll('text')].find((t) => t.textContent === name).parentNode;
+    const filters = [...doc.querySelectorAll('[name="mm-priority-filter"]')];
+    filters[0].click(); filters[2].click();
+    assert.ok(!group('Alpha').classList.contains('mm-priority-dim'), layout);
+    assert.ok(!group('Détail').classList.contains('mm-priority-dim'), layout);
+    assert.ok(group('Bêta').classList.contains('mm-priority-dim'), layout);
+    assert.ok(group('Sans priorité').classList.contains('mm-priority-dim'), layout);
+    assert.ok(!window.mindmapExport.svg('#mindmap').svg.includes('mm-priority-dim'));
+    if (layout !== 'fishbone') {
+      group('Alpha').querySelector('text').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+      assert.ok(!textsOf(svg).includes('Détail'), 'pliage conservé');
+      group('Alpha').querySelector('text').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+      assert.ok(!group('Détail').classList.contains('mm-priority-dim'), 'mise en évidence après dépliage');
+    }
+    const updated = parse(source.replace('"priority":2', '"priority":3'));
+    window.dispatchEvent(new window.MessageEvent('message', { data: { type: 'setData', ...updated } }));
+    assert.ok(!group('Bêta').classList.contains('mm-priority-dim'), 'priorité mise à jour en direct');
+    window.dispatchEvent(new window.MessageEvent('message', { data: { type: 'setData', ...parse(source) } }));
+    assert.ok(group('Bêta').classList.contains('mm-priority-dim'));
+    doc.querySelector('#mm-view-name').value = 'Test';
+    doc.querySelector('#mm-view-save').click();
+    const msg = messages.at(-1);
+    assert.deepEqual(Array.from(msg.view.priorities), [1, 3]);
+    window.dispatchEvent(new window.MessageEvent('message', { data: { type: 'savedViewResult', views: [msg.view] } }));
+    doc.querySelector('#mm-filter-clear').click();
+    assert.ok(!group('Bêta').classList.contains('mm-priority-dim'));
+    assert.ok(filters.every((input) => !input.checked));
+    doc.querySelector('#mm-view-list').value = 'Test';
+    doc.querySelector('#mm-view-apply').click();
+    assert.ok(filters[0].checked && filters[2].checked);
+    assert.ok(group('Bêta').classList.contains('mm-priority-dim'));
+    assert.ok(!group('Alpha').classList.contains('mm-priority-dim'));
+    const keyword = doc.querySelector('#mm-filter-keyword');
+    keyword.value = 'bêta';
+    keyword.dispatchEvent(new window.Event('input', { bubbles: true }));
+    assert.ok(group('Bêta').classList.contains('mm-priority-dim'), 'les filtres se combinent');
+    assert.ok(!textsOf(svg).includes('Alpha'), 'le filtre texte reste hiérarchique');
+    doc.querySelector('#mm-filter-clear').click();
+    assert.ok(textsOf(svg).includes('Alpha'));
+    assert.ok(!group('Bêta').classList.contains('mm-priority-dim'));
+    assert.deepEqual(errors, [], layout);
+    dom.window.close();
+  }
+});
 
 test('parse : layout, titre et lineOffset', () => {
   assert.equal(result.layout, 'fishbone');
@@ -936,6 +1266,177 @@ test('parse : transformer allégé (cases à cocher et formules en texte brut)',
   for (const n of flat) assert.ok(n.payload && n.payload.lines && n.payload.tag, 'payload sur ' + n.content);
 });
 
+test('rendu : les cases Markdown deviennent des cases visuelles sans modifier la source', () => {
+  const source = '# Projet\n## Tâches\n- [ ] À faire\n- [x] Terminée\n';
+  const parsed = parse(source);
+  const { window: stateWindow } = makeDom();
+  stateWindow.eval(VIEW_STATE_JS);
+  const filtered = stateWindow.mindmapViewState.prepare(parsed.root, {
+    focus: null, keyword: '', checkbox: 'todo',
+  });
+  assert.equal(filtered.children[0].children.length, 1, 'le filtre conserve la case non cochée');
+  assert.ok(filtered.children[0].children[0].content.includes('[ ]'), 'le texte source reste intact');
+
+  for (const layout of ['tree', 'map', 'radial', 'fishbone']) {
+    const { window, svg } = makeDom();
+    window.createMindmapRenderer(layout, '#mindmap').setData(parsed.root, {});
+    const labels = textsOf(svg);
+    assert.ok(labels.includes('☐ À faire'), layout + ': case non cochée visible');
+    assert.ok(labels.includes('☑ Terminée'), layout + ': case cochée visible');
+    assert.ok(!labels.some((label) => /^\[[ xX]\] /.test(label)), layout + ': marqueur brut masqué');
+  }
+});
+
+test('progression : chaque branche directe compte une fois, sans arrondi intermédiaire', () => {
+  const source = [
+    '# Racine', '## Tâches', '- [ ] À faire', '- [ ] Terminée',
+    '- [ ] Livraison 1', '  - [ ] Relecture <!-- {"progress": 65} -->',
+    '- [ ] Livraison 2', '  - [ ] Relecture', '  - [ ] Documentation', '  - [ ] Publier',
+    '## Autre branche', '- [ ] Autre tâche',
+  ].join('\n');
+  const root = parse(source).root;
+  assert.equal(root.children[0].payload.progress.value, 16, '(0 + 0 + 65 + 0) / 4');
+  assert.equal(root.payload.progress.value, 8, '(16,25 + 0) / 2 sans arrondi intermédiaire');
+  assert.equal(root.children[0].payload.progress.count, 6, 'le nombre de tâches terminales reste disponible');
+});
+
+test('progression : moyenne par branche et mise à jour atomique des descendants', () => {
+  const source = [
+    '# Projet', '## Travaux', '- [ ] Groupe', '  - [x] A',
+    '  - [ ] B <!-- {"color":"red","custom":"conservé"} -->',
+    '- [ ] C <!-- {"progress":25} -->', '## Autre', '- [ ] D', '',
+  ].join('\n');
+  const parsed = parse(source);
+  const group = parsed.root.children[0].children[0];
+  assert.equal(group.payload.progress.value, 50);
+  assert.equal(parsed.root.children[0].payload.progress.value, 38);
+  assert.equal(parsed.root.payload.progress.value, 19);
+  const { window } = makeDom();
+  window.eval(VIEW_STATE_JS);
+  const filtered = window.mindmapViewState.prepare(parsed.root, { keyword: 'Groupe', checkbox: 'all', focus: null });
+  assert.equal(filtered.payload.progress.value, 19, 'les filtres ne changent pas le calcul');
+  const lines = source.split('\n');
+  const change = (line, value, cascade) => nodeEdit(lines, 'progress', line, JSON.stringify({ value, cascade }));
+  const single = change(4, 65, false);
+  assert.ok(single);
+  assert.match(single.insert[0], /\[ \] B/);
+  assert.match(single.insert[0], /"custom":"conservé"/);
+  assert.match(single.insert[0], /"progress":65/);
+  const updated = lines.slice();
+  updated.splice(single.start, single.end - single.start, ...single.insert);
+  assert.equal(parse(updated.join('\n')).root.children[0].payload.progress.value, 54);
+  assert.equal(change(2, 50, true), null, 'pas de progression intermédiaire imposée à un parent');
+  assert.equal(change(2, 100, false), null, 'le parent calculé ne peut être modifié seul');
+  const cascade = change(2, 100, true);
+  assert.ok(cascade);
+  const all = lines.slice();
+  all.splice(cascade.start, cascade.end - cascade.start, ...cascade.insert);
+  assert.match(all[2], /- \[x\] Groupe/);
+  assert.match(all[4], /- \[x\] B/);
+  assert.match(all[4], /"custom":"conservé"/);
+  assert.equal(parse(all.join('\n')).root.children[0].children[0].payload.progress.value, 100);
+  assert.equal(all[5], lines[5], 'les tâches hors de la branche restent intactes');
+  const incomplete = change(2, 0, true);
+  assert.ok(incomplete.insert.some((line) => line.includes('[ ] A')));
+  const reset = nodeEdit(updated, 'progress', 4, JSON.stringify({ value: 100, cascade: false }));
+  assert.match(reset.insert[0], /\[x\] B/);
+  assert.doesNotMatch(reset.insert[0], /"progress"/);
+  const bad = ['# R', '- [ ] A <!-- {"progress":25} -->', '- [ ] B <!-- {malforme} -->'];
+  assert.equal(nodeEdit(bad, 'progress', 0, JSON.stringify({ value: 100, cascade: true })), null);
+});
+
+test('progression : menu de tâche et parent calculé sur les quatre dispositions', () => {
+  const source = '# Projet\n## Tâches\n- [ ] A\n- [x] B\n';
+  const root = parse(source).root;
+  for (const layout of ['tree', 'map', 'radial', 'fishbone']) {
+    const { window, svg } = makeDom(), actions = [];
+    window.createMindmapRenderer(layout, '#mindmap').setData(root, {});
+    window.mindmapNavigation.attachActions('#mindmap', (...args) => actions.push(args));
+    const parent = [...svg.querySelectorAll('text')].find((t) => t.textContent === 'Tâches');
+    assert.ok(parent, layout + ': cumul affiché');
+    assert.equal(parent.parentNode.querySelector('.mm-metadata').textContent, '◑ 50 %');
+    parent.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true }));
+    let select = window.document.querySelector('.mm-progress-control select');
+    assert.deepEqual([...select.options].map((o) => o.value), ['', '0', '100']);
+    select.value = '100';
+    select.dispatchEvent(new window.Event('change', { bubbles: true }));
+    assert.deepEqual(JSON.parse(actions.at(-1)[2]), { value: 100, cascade: true });
+    const leaf = [...svg.querySelectorAll('text')].find((t) => t.textContent === '☐ A');
+    leaf.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true }));
+    select = window.document.querySelector('.mm-progress-control select');
+    select.value = '35';
+    select.dispatchEvent(new window.Event('change', { bubbles: true }));
+    assert.deepEqual(JSON.parse(actions.at(-1)[2]), { value: 35, cascade: false });
+  }
+});
+
+test('progression : confirmation VS Code, annulation et modification concurrente', async () => {
+  const Module = require('node:module');
+  const handlers = {}, warnings = [], errors = [], changes = [];
+  let choice, changeDuringConfirmation = false;
+  const source = '# Projet\n## Tâches\n- [ ] A\n- [ ] B\n';
+  const doc = {
+    uri: { toString: () => 'file:///progress.md' }, fileName: 'progress.md', languageId: 'markdown',
+    getText: () => source, version: 1, lineCount: 5,
+    lineAt: (line) => ({ range: { end: new Position(line, source.split('\n')[line].length) } }),
+  };
+  class Position { constructor(line, character) { this.line = line; this.character = character; } }
+  class Range { constructor(start, end) { this.start = start; this.end = end; } }
+  class WorkspaceEdit {
+    replace(uri, range, text) { changes.push({ range, text }); }
+    insert() { assert.fail('remplacement attendu'); }
+  }
+  const disposable = { dispose() {} };
+  const panel = {
+    webview: {
+      cspSource: 'test:', asWebviewUri: () => ({ toString: () => 'test:' }),
+      onDidReceiveMessage(fn) { handlers.message = fn; return disposable; }, postMessage() {},
+    },
+    onDidDispose() {},
+  };
+  const vscode = {
+    commands: { registerCommand(name, fn) { handlers[name] = fn; return disposable; } },
+    window: {
+      activeTextEditor: { document: doc }, createWebviewPanel: () => panel,
+      onDidChangeTextEditorSelection: () => disposable,
+      showWarningMessage: async (message) => {
+        warnings.push(message);
+        if (changeDuringConfirmation) doc.version++;
+        return choice;
+      },
+      showErrorMessage: (message) => errors.push(message),
+    },
+    workspace: {
+      workspaceFolders: [], onDidChangeTextDocument: () => disposable,
+      openTextDocument: async () => doc, applyEdit: async () => true,
+    },
+    Uri: { joinPath: () => ({ toString: () => 'test:' }) },
+    ViewColumn: { Beside: 2 }, WorkspaceEdit, Range, Position,
+  };
+  const load = Module._load;
+  let extension;
+  try {
+    Module._load = function (id, ...args) { return id === 'vscode' ? vscode : load.call(this, id, ...args); };
+    delete require.cache[require.resolve('../packages/vscode-extension/dist/extension.js')];
+    extension = require('../packages/vscode-extension/dist/extension.js');
+  } finally { Module._load = load; }
+  extension.activate({ subscriptions: [], workspaceState: { get() {} } });
+  handlers['mindmark.showPreview']();
+  const message = { type: 'progress', line: 1, text: JSON.stringify({ value: 100, cascade: true }) };
+  await handlers.message(message);
+  assert.equal(changes.length, 0, 'annulation sans modification');
+  choice = 'Appliquer';
+  changeDuringConfirmation = true;
+  await handlers.message(message);
+  assert.equal(changes.length, 0, 'document modifié pendant la confirmation');
+  assert.match(warnings.at(-1), /document a changé/);
+  changeDuringConfirmation = false;
+  await handlers.message(message);
+  assert.equal(changes.length, 1, 'une seule édition atomique');
+  assert.match(changes[0].text, /\[x\] A\n- \[x\] B/);
+  assert.deepEqual(errors, []);
+});
+
 test('styles par nœud : lecture du commentaire <!-- {...} -->', () => {
   const r = parse([
     '# R',
@@ -981,6 +1482,232 @@ test('styles par nœud : écriture (setLineStyle, nodeEdit style)', () => {
   assert.equal(nodeEdit(lines, 'style', 1, 'pas du json'), null);
   assert.equal(nodeEdit(lines, 'style', 1, '{"color":null}'), null, 'sans effet : aucune édition');
   assert.equal(nodeEdit(lines, 'style', 3, '{"color":"#f00"}'), null, 'ligne dans un bloc de code');
+});
+
+test('coût et priorité : édition et conservation des autres attributs', () => {
+  const { setLineStyle } = require('@mindmark/core');
+  const line = '- [ ] T <!-- {"progress":35,"color":"teal","autre":{"a":1},"cost":12.5} -->';
+  const cumulative = setLineStyle(line, { costCumulative: true, priority: 2 });
+  assert.deepEqual(JSON.parse(cumulative.match(/<!-- (.*) -->/)[1]), {
+    progress: 35, color: 'teal', autre: { a: 1 }, cost: 12.5, costCumulative: true, priority: 2,
+  });
+  const manual = setLineStyle(cumulative, { costCumulative: null, cost: 0, priority: null });
+  assert.deepEqual(JSON.parse(manual.match(/<!-- (.*) -->/)[1]), {
+    progress: 35, color: 'teal', autre: { a: 1 }, cost: 0,
+  });
+  for (const patch of [{ cost: -1 }, { cost: Infinity }, { cost: '2' }, { priority: 0 },
+    { priority: 6 }, { priority: 1.5 }, { costCumulative: 'true' }]) {
+    assert.equal(setLineStyle('## A', patch), null);
+  }
+  assert.equal(setLineStyle('## A <!-- {"cost": invalide} -->', { cost: 1 }), null);
+  assert.match(setLineStyle('## A <!-- autre commentaire -->', { cost: 1 }), /<!-- autre commentaire -->/);
+  assert.match(nodeEdit([line], 'style', 0, '{"priority":5}').insert[0], /"priority": 5/);
+});
+
+test('coût cumulé : enfants directs, zéro, décimales et filtres', () => {
+  const root = parse([
+    '# R <!-- {"costCumulative":true} -->',
+    '## A <!-- {"costCumulative":true,"cost":99} -->',
+    '### A1 <!-- {"cost":0.1} -->',
+    '### A2 <!-- {"cost":0.2} -->',
+    '### Sans coût',
+    '## B <!-- {"cost":0} -->',
+    '### Caché du cumul <!-- {"cost":100} -->',
+    '## Vide <!-- {"costCumulative":true} -->',
+  ].join('\n')).root;
+  assert.equal(root.payload.cost.value, 0.3);
+  assert.equal(root.children[0].payload.cost.value, 0.3);
+  assert.equal(root.children[1].payload.cost.value, 0);
+  assert.equal(root.children[2].payload.cost.value, null);
+  const { window } = makeDom();
+  window.eval(VIEW_STATE_JS);
+  const filtered = window.mindmapViewState.prepare(root, { keyword: 'A1', checkbox: 'all', focus: null });
+  assert.equal(filtered.payload.cost.value, 0.3);
+  assert.equal(filtered.children[0].payload.cost.value, 0.3);
+  assert.throws(() => parse('# R <!-- {"costCumulative":true} -->\n## A <!-- {"cost":1e308} -->\n## B <!-- {"cost":1e308} -->'), /coût cumulé trop élevé/);
+});
+
+test('coût : cumul automatique sans annotation et remplacement manuel explicite', () => {
+  const source = [
+    '# R',
+    '## Groupe',
+    '### A <!-- {"cost":0.1} -->',
+    '### B <!-- {"cost":0.2} -->',
+    '## Manuel <!-- {"cost":4} -->',
+    '### Enfant <!-- {"cost":10} -->',
+    '## Désactivé <!-- {"costCumulative":false} -->',
+    '### Exclu <!-- {"cost":100} -->',
+    '## Vide',
+  ].join('\n');
+  const root = parse(source).root;
+  assert.deepEqual(root.payload.cost, { value: 4.3, cumulative: true });
+  assert.deepEqual(root.children[0].payload.cost, { value: 0.3, cumulative: true });
+  assert.deepEqual(root.children[1].payload.cost, { value: 4, cumulative: false });
+  assert.equal(root.children[2].payload.cost, undefined);
+  assert.deepEqual(root.children[3].payload.cost, { value: null, cumulative: true });
+  const { setLineStyle } = require('@mindmark/core');
+  const disabled = setLineStyle('## Groupe', { costCumulative: false });
+  assert.equal(disabled, '## Groupe <!-- {"costCumulative": false} -->');
+  assert.equal(parse('# R\n' + disabled + '\n### A <!-- {"cost":4} -->').root.payload.cost.value, null);
+  assert.equal(setLineStyle(disabled, { costCumulative: null }), '## Groupe');
+  assert.equal(parse('# R\n## A <!-- {"cost":4,"costCumulative":true} -->\n### B <!-- {"cost":2} -->')
+    .root.children[0].payload.cost.value, 2);
+});
+
+test('coût : menu initialise le cumul et permet le mode manuel vide', () => {
+  const source = '# R\n## Groupe\n### A <!-- {"cost":3} -->';
+  const { window, svg } = makeDom(), actions = [];
+  window.createMindmapRenderer('tree', '#mindmap').setData(parse(source).root, {});
+  window.mindmapNavigation.attachActions('#mindmap', (action, line, text) => actions.push({ action, line, text }));
+  const label = [...svg.querySelectorAll('text')].find((item) => item.textContent.includes('Groupe'));
+  label.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true }));
+  const menu = window.document.querySelector('.mm-menu');
+  const mode = menu.querySelector('.mm-cost-mode input');
+  const input = menu.querySelector('input[aria-label="Coût"]');
+  assert.equal(mode.checked, true);
+  assert.equal(input.disabled, true);
+  mode.click();
+  assert.equal(input.disabled, false);
+  menu.querySelector('.mm-metadata-control button').click();
+  const patch = JSON.parse(actions[0].text);
+  assert.deepEqual(patch, { costCumulative: false, cost: null });
+  const edit = nodeEdit(source.split('\n'), 'style', 1, actions[0].text);
+  const lines = source.split('\n');
+  lines.splice(edit.start, edit.end - edit.start, ...edit.insert);
+  assert.equal(parse(lines.join('\n')).root.payload.cost.value, null);
+});
+
+test('coût et priorité : badges et menu dans les quatre dispositions', () => {
+  const root = parse('# R\n## A <!-- {"cost":12.5,"priority":3} -->\n### Enfant <!-- {"cost":4} -->').root;
+  for (const layout of ['tree', 'map', 'radial', 'fishbone']) {
+    const { window, svg } = makeDom();
+    const renderer = window.createMindmapRenderer(layout, '#mindmap');
+    renderer.setData(root, {});
+    const label = [...svg.querySelectorAll('text')].find((item) => item.textContent === 'A');
+    assert.ok(label, layout);
+    assert.equal(label.parentNode.querySelector('.mm-priority text').textContent, '⚑ 3');
+    assert.equal(label.parentNode.querySelector('.mm-metadata').textContent, '¤ 12,5');
+    assert.equal(label.getAttribute('aria-label'), 'A, priorité 3, coût 12,5');
+    const actions = [];
+    window.mindmapNavigation.attachActions('#mindmap', (action, line, text) => actions.push({ action, line, text }));
+    label.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true }));
+    let menu = window.document.querySelector('.mm-menu');
+    const priority = menu.querySelector('select[aria-label="Priorité"]');
+    priority.value = '5';
+    priority.dispatchEvent(new window.Event('change', { bubbles: true }));
+    assert.deepEqual(actions.pop(), { action: 'style', line: 1, text: '{"priority":5}' });
+    label.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true }));
+    menu = window.document.querySelector('.mm-menu');
+    menu.querySelector('.mm-cost-mode input').click();
+    assert.equal(menu.querySelector('input[aria-label="Coût"]').disabled, true);
+    menu.querySelector('.mm-metadata-control button').click();
+    assert.deepEqual(actions.pop(), { action: 'style', line: 1, text: '{"costCumulative":true}' });
+    label.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true }));
+    menu = window.document.querySelector('.mm-menu');
+    const input = menu.querySelector('input[aria-label="Coût"]');
+    input.value = '-1';
+    menu.querySelector('.mm-metadata-control button').click();
+    assert.equal(actions.length, 0, 'coût négatif refusé');
+    assert.equal(window.document.querySelector('.mm-menu'), menu);
+    input.value = '0';
+    input.dispatchEvent(new window.Event('input', { bubbles: true }));
+    menu.querySelector('.mm-metadata-control button').click();
+    assert.deepEqual(actions.pop(), { action: 'style', line: 1, text: '{"costCumulative":null,"cost":0}' });
+    renderer.destroy();
+  }
+});
+
+test('icônes de métadonnées : valeurs et libellés accessibles dans chaque disposition', () => {
+  const root = parse([
+    '# R',
+    '## Tâches',
+    '- [ ] Début <!-- {"cost":0,"priority":1} -->',
+    '- [ ] En cours <!-- {"progress":35,"cost":2.5,"priority":5} -->',
+    '- [ ] Avancé <!-- {"progress":75} -->',
+    '- [x] Fini',
+    '- Sans métadonnées',
+  ].join('\n')).root;
+  for (const layout of ['tree', 'map', 'radial', 'fishbone']) {
+    const { window, svg } = makeDom();
+    window.createMindmapRenderer(layout, '#mindmap').setData(root, {});
+    const labels = [...svg.querySelectorAll('text')];
+    const find = (name) => labels.find((element) => element.textContent.includes(name));
+    const task = find('En cours');
+    const box = task.parentNode.querySelector('rect');
+    const panel = task.parentNode.querySelector('.mm-metadata-panel');
+    const metadata = task.parentNode.querySelector('.mm-metadata');
+    assert.ok(panel, layout + ' : panneau présent');
+    assert.notEqual(panel.getAttribute('fill'), box.getAttribute('fill'));
+    assert.ok(Number(panel.getAttribute('y')) > Number(task.getAttribute('y') || 0));
+    assert.ok(Number(panel.getAttribute('y')) + Number(panel.getAttribute('height')) <=
+      Number(box.getAttribute('y')) + Number(box.getAttribute('height')));
+    assert.ok(Number(panel.getAttribute('width')) <= Number(box.getAttribute('width')));
+    assert.match(metadata.textContent, /◑ 35 %/);
+    assert.ok(window.mindmapExport.svg('#mindmap').svg.includes('mm-metadata-panel'));
+    assert.match(find('Début').parentNode.querySelector('.mm-metadata').textContent, /○ 0 %\s+¤ 0/);
+    assert.equal(find('Début').parentNode.querySelector('.mm-priority text').textContent, '⚑ 1');
+    assert.equal(find('Début').getAttribute('aria-label'), '[ ] Début, progression 0 %, priorité 1, coût 0');
+    assert.match(find('En cours').parentNode.querySelector('.mm-metadata').textContent, /◑ 35 %\s+¤ 2,5/);
+    assert.equal(find('En cours').parentNode.querySelector('.mm-priority text').textContent, '⚑ 5');
+    assert.match(find('Avancé').parentNode.querySelector('.mm-metadata').textContent, /◕ 75 %/);
+    assert.match(find('Fini').parentNode.querySelector('.mm-metadata').textContent, /● 100 %/);
+    assert.equal(find('Sans métadonnées').textContent, 'Sans métadonnées');
+    assert.equal(find('Sans métadonnées').parentNode.querySelector('.mm-metadata-panel'), null);
+    const actions = [];
+    window.mindmapNavigation.attachActions('#mindmap', (...args) => actions.push(args));
+    metadata.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true }));
+    assert.ok(window.document.querySelector('.mm-menu select[aria-label="Progression"]'), layout);
+  }
+});
+
+test('priorité : badge à gauche, couleur distincte et absence de duplication', () => {
+  const source = '# R\n## Branche\n' +
+    [1, 2, 3, 4, 5].map((n) => '### T' + n + ' <!-- {"priority":' + n + '} -->').join('\n') +
+    '\n### Sans priorité <!-- {"cost":2} -->';
+  const root = parse(source).root;
+  for (const layout of ['tree', 'map', 'radial', 'fishbone']) {
+    const { window, svg } = makeDom();
+    window.createMindmapRenderer(layout, '#mindmap').setData(root, {});
+    const colors = new Set();
+    for (let priority = 1; priority <= 5; priority++) {
+      const label = [...svg.querySelectorAll('text')].find((t) => t.textContent === 'T' + priority);
+      const badge = label.parentNode.querySelector('.mm-priority');
+      const panel = label.parentNode.querySelector('.mm-metadata-panel');
+      const rect = badge.querySelector('rect');
+      assert.equal(badge.textContent, '⚑ ' + priority, layout);
+      assert.equal(label.getAttribute('aria-label'), 'T' + priority + ', priorité ' + priority);
+      assert.equal(label.parentNode.querySelector('.mm-metadata'), null, 'pas de priorité répétée');
+      assert.ok(Number(rect.getAttribute('x')) >= Number(panel.getAttribute('x')));
+      assert.ok(Number(rect.getAttribute('x')) + Number(rect.getAttribute('width')) <=
+        Number(panel.getAttribute('x')) + Number(panel.getAttribute('width')));
+      colors.add(rect.getAttribute('fill'));
+    }
+    assert.equal(colors.size, 5, layout + ' : une couleur par priorité');
+    const noPriority = [...svg.querySelectorAll('text')].find((t) => t.textContent === 'Sans priorité');
+    assert.equal(noPriority.parentNode.querySelector('.mm-priority'), null);
+    assert.ok(window.mindmapExport.svg('#mindmap').svg.includes('mm-priority'));
+  }
+});
+
+test('menu contextuel : cliquer sur la progression ne ferme pas la liste', async () => {
+  const { window, svg } = makeDom();
+  const renderer = window.createMindmapRenderer('tree', '#mindmap');
+  renderer.setData(parse('# R\n- [ ] Tâche').root, {});
+  const actions = [];
+  window.mindmapNavigation.attachActions('#mindmap', (action, line, text) => actions.push({ action, line, text }));
+  const label = [...svg.querySelectorAll('text')].find((item) => item.textContent.includes('Tâche'));
+  label.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true }));
+  await new Promise((resolve) => window.setTimeout(resolve, 10));
+  const menu = window.document.querySelector('.mm-menu');
+  const select = menu.querySelector('select[aria-label="Progression"]');
+  select.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  assert.equal(window.document.querySelector('.mm-menu'), menu);
+  select.value = '35';
+  select.dispatchEvent(new window.Event('change', { bubbles: true }));
+  assert.equal(actions[0].action, 'progress');
+  assert.equal(JSON.parse(actions[0].text).value, 35);
+  assert.equal(window.document.querySelector('.mm-menu'), null);
+  renderer.destroy();
 });
 
 test('styles par nœud : couleur héritée et repli à l\'ouverture (4 layouts)', () => {

@@ -102,6 +102,57 @@ l'extension et `serve` ; une page générée par `render` reste en lecture
 seule. Un nœud ajouté depuis le menu contextuel ouvre lui aussi son
 renommage.
 
+### Progression des tâches
+
+Les éléments de liste `- [ ]` et `- [x]` affichent leur progression. Un
+clic droit sur une tâche terminale permet de choisir 0, 10, 25, 35, 50, 65,
+75, 90 ou 100 %. Les valeurs intermédiaires sont enregistrées dans le
+commentaire JSON du nœud, par exemple :
+
+```markdown
+- [ ] Préparer <!-- {"progress": 35} -->
+```
+
+À 0 % la case est vide ; à 100 % elle est cochée. La progression d'un
+parent est calculée automatiquement comme la moyenne des progressions de
+ses enfants directs qui contiennent des tâches : chaque branche compte une
+fois, quelle que soit sa profondeur. Les valeurs sont arrondies uniquement
+à l'affichage. Une tâche qui contient d'autres tâches est elle aussi calculée.
+Les tâches masquées ou repliées restent prises en compte.
+
+Un clic droit sur un parent permet d'appliquer 0 % ou 100 % à toutes les
+tâches de sa branche, après confirmation. Annuler ne modifie rien. Le calcul
+du parent est affiché sans réécrire automatiquement sa case Markdown ; le
+filtre de cases utilise son état calculé. Dans le HTML autonome, la
+progression est affichée mais reste en lecture seule.
+
+### Coût et priorité
+
+Sur un titre ou un élément de liste, le clic droit permet de définir une
+priorité indépendante de 1 à 5 et un coût numérique positif ou nul, sans
+devise imposée. Les valeurs sont affichées dans la carte et conservées dans
+le commentaire JSON du nœud.
+
+Les icônes ◔, ⚑ et ¤ accompagnent respectivement la progression, la priorité
+et le coût dans un panneau plus clair sous le titre ; la progression affiche
+aussi son pourcentage exact. La priorité apparaît à gauche dans un badge dont
+la couleur dépend du niveau. Par exemple :
+
+```markdown
+## Projet <!-- {"priority": 1} -->
+### Conception <!-- {"cost": 12.5} -->
+### Réalisation <!-- {"cost": 20} -->
+```
+
+Par défaut, **Cumul des enfants** additionne les coûts définis des enfants
+directs, même masqués ou repliés ; un enfant cumulatif contribue son total.
+Sans enfant ayant un coût défini, le total reste non défini. Le coût manuel
+défini sur un nœud prend la place du cumul. Activer le cumul conserve le coût
+manuel précédent, qui réapparaît lorsqu'on le désactive. Désactiver le cumul
+sans saisir de coût rend le coût non défini.
+L'édition est disponible dans l'extension et `serve` ; le HTML autonome est
+en lecture seule.
+
 La **recherche** (`Ctrl+F`, `/` ou bouton **🔍**) porte sur les titres et
 les notes, sans tenir compte de la casse ni des accents. Les branches
 repliées qui contiennent un résultat sont dépliées, les autres nœuds
@@ -109,6 +160,45 @@ estompés ; `Entrée` / `Maj+Entrée` (ou `↓` / `↑`) passent d'un résultat 
 l'autre en centrant la vue. Les résultats suivent les modifications du
 fichier. Dans VSCode, `Ctrl+F` est relayé à la carte par la commande
 « Mindmap : rechercher dans la carte » quand elle a le focus.
+
+### Focus, vues et filtres
+
+Le bouton **Vues** ouvre un panneau organisé par sections. Fermez-le avec
+**×**, `Échap` ou en cliquant à nouveau sur **Vues**. Il propose :
+
+- Sélectionner un nœud puis **Centrer sur le nœud sélectionné** limite la
+  carte à ses ancêtres et descendants. **Retirer le focus** revient à la carte.
+- Les filtres combinent un texte libre (titres et notes, sans distinction
+  de casse ni d'accents) et l'état des cases Markdown : toutes, cochées
+  ou non cochées. Ils gardent les correspondances, leurs ancêtres et leurs
+  descendants ; le pliage reste actif. Avec un filtre de case actif, un
+  nœud sans case n'est conservé que comme contexte ou descendant.
+- Sélectionner une ou plusieurs priorités met leurs nœuds en évidence et
+  estompe les autres, sans les masquer ni modifier le pliage. Sans sélection,
+  tous les nœuds retrouvent leur apparence normale. Ce filtre se combine aux
+  filtres texte et cases ; **Effacer les filtres** les réinitialise tous.
+- Une vue nommée mémorise disposition, direction de l'arbre, pliage,
+  focus et filtres. Choisir une vue puis **Appliquer** la restaure ;
+  **Enregistrer / remplacer** utilise le nom saisi et **Supprimer** retire
+  la vue sélectionnée. La recherche reste indépendante.
+
+Dans VSCode, les vues sont enregistrées localement pour chaque fichier et
+espace de travail, sans modifier le Markdown. Elles ne sont pas partagées
+avec le fichier et ne sont pas disponibles dans `serve` ou le HTML autonome.
+Un nom déjà utilisé remplace la vue correspondante.
+
+Les anciennes vues `mindmarkViews` du frontmatter restent disponibles tant
+qu'aucune vue locale n'a été enregistrée ou supprimée pour ce fichier.
+La première modification crée une copie locale de la liste complète ;
+ensuite, seule cette copie est utilisée dans VSCode. Le frontmatter existant
+n'est jamais supprimé automatiquement et reste utilisable par la CLI.
+Les nœuds sont identifiés par leurs titres et leur position parmi
+les frères homonymes : un renommage, un déplacement ou l'ajout d'un frère
+homonyme peut rendre un focus ou un pliage enregistré introuvable.
+
+La recherche et les métriques portent sur la carte filtrée ; les exports
+reflètent les nœuds affichés, sans l'estompage des priorités. Comme ailleurs,
+`fishbone` ne gère pas le pliage et n'affiche que trois niveaux sous la racine.
 
 ### Métriques
 

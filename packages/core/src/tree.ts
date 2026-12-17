@@ -15,6 +15,8 @@ export interface MindmapNode {
     notes?: string;
     notesHtml?: string;
     style?: Record<string, unknown>;
+    progress?: { value: number; count: number; calculated: boolean; task: boolean };
+    cost?: { value: number | null; cumulative: boolean };
   };
 }
 

@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
-import { parse, renderHtml, nodeEdit, NodeEditType } from '@mindmark/core';
+import { parse, renderHtml, nodeEdit, NodeEditType, isSavedView, SavedView } from '@mindmark/core';
 
-const EDIT_TYPES: NodeEditType[] = ['rename', 'addChild', 'addSibling', 'delete', 'move', 'style'];
+const EDIT_TYPES: NodeEditType[] = ['rename', 'addChild', 'addSibling', 'delete', 'move', 'style', 'progress'];
 
 const DEBOUNCE_MS = 300;
 
@@ -26,6 +26,16 @@ export function activate(context: vscode.ExtensionContext) {
 
       const doc = editor.document;
       const key = doc.uri.toString();
+      const viewsKey = 'mindmark.savedViews:' + key;
+      function savedViews(fallback: SavedView[]): SavedView[] {
+        const stored = context.workspaceState.get<unknown>(viewsKey);
+        if (stored === undefined) return fallback;
+        if (!Array.isArray(stored) || !stored.every(isSavedView) ||
+            new Set(stored.map((view) => view.name)).size !== stored.length) {
+          throw new Error('Les vues locales enregistrées sont invalides.');
+        }
+        return stored;
+      }
 
       const existing = panels.get(key);
       if (existing) {
@@ -54,7 +64,16 @@ export function activate(context: vscode.ExtensionContext) {
       // les URL relatives (images des notes) se résolvent depuis le dossier
       // du fichier, converti en URI de webview
       const baseHref = panel.webview.asWebviewUri(vscode.Uri.joinPath(doc.uri, '..')).toString() + '/';
-      panel.webview.html = renderHtml(result, {
+      let views: SavedView[];
+      try {
+        views = savedViews(result.views);
+      } catch (error) {
+        vscode.window.showErrorMessage('Mindmark : ' + (error instanceof Error ? error.message : String(error)));
+        panel.dispose();
+        panels.delete(key);
+        return;
+      }
+      panel.webview.html = renderHtml({ ...result, views }, {
         webview: true,
         baseHref,
         imgSources: panel.webview.cspSource,
@@ -75,6 +94,7 @@ export function activate(context: vscode.ExtensionContext) {
               jsonOptions: r.jsonOptions,
               layout: r.layout,
               lineOffset: r.lineOffset,
+              views: savedViews(r.views),
             });
           } catch {
             // frontmatter YAML momentanement invalide pendant la frappe : on ignore
@@ -85,6 +105,25 @@ export function activate(context: vscode.ExtensionContext) {
       // Messages venant de la vue : navigation, renommage, ouverture de lien
       const msgSub = panel.webview.onDidReceiveMessage(async (msg) => {
         if (!msg) return;
+
+        if (msg.type === 'savedView') {
+          try {
+            if ((msg.action !== 'save' && msg.action !== 'delete') ||
+                !msg.view || typeof msg.view.name !== 'string' || !msg.view.name.trim() ||
+                (msg.action === 'save' && !isSavedView(msg.view))) {
+              throw new Error('Données de vue invalides.');
+            }
+            const views = savedViews(parse(doc.getText()).views).filter((view) => view.name !== msg.view.name);
+            if (msg.action === 'save') views.push(msg.view);
+            await context.workspaceState.update(viewsKey, views);
+            panel.webview.postMessage({ type: 'savedViewResult', views });
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            vscode.window.showErrorMessage('Mindmark : ' + message);
+            panel.webview.postMessage({ type: 'savedViewResult', error: message });
+          }
+          return;
+        }
 
         // Bouton « Copier » du panneau de métriques : presse-papiers système
         if (msg.type === 'copy' && typeof msg.text === 'string') {
@@ -158,9 +197,40 @@ export function activate(context: vscode.ExtensionContext) {
         // ajout/suppression (menu contextuel), déplacement (glisser-déposer)
         if (EDIT_TYPES.includes(msg.type)) {
           const document = await vscode.workspace.openTextDocument(doc.uri);
+          if (msg.type === 'progress') {
+            let request: unknown;
+            try {
+              request = typeof msg.text === 'string' ? JSON.parse(msg.text) : null;
+            } catch {
+              vscode.window.showErrorMessage('Mindmark : progression invalide.');
+              return;
+            }
+            if (!request || typeof request !== 'object' || Array.isArray(request)) {
+              vscode.window.showErrorMessage('Mindmark : progression invalide.');
+              return;
+            }
+            const progress = request as Record<string, unknown>;
+            if (progress.cascade === true) {
+              const version = document.version;
+              const choice = await vscode.window.showWarningMessage(
+                'Appliquer cette progression à toutes les tâches de cette branche ?',
+                { modal: true }, 'Appliquer'
+              );
+              if (choice !== 'Appliquer') return;
+              if (document.version !== version) {
+                vscode.window.showWarningMessage('Mindmark : le document a changé ; recommencez l’opération.');
+                return;
+              }
+            }
+          }
           const lines = document.getText().split(/\r?\n/);
           const edit = nodeEdit(lines, msg.type, msg.line, msg.text, msg.target);
-          if (!edit) return;
+          if (!edit) {
+            if (msg.type === 'progress' || msg.type === 'style') {
+              vscode.window.showWarningMessage('Mindmark : modification inchangée ou non valide.');
+            }
+            return;
+          }
 
           const we = new vscode.WorkspaceEdit();
           if (edit.start === edit.end) {
@@ -185,7 +255,11 @@ export function activate(context: vscode.ExtensionContext) {
             }
             we.replace(doc.uri, new vscode.Range(startPos, endPos), text);
           }
-          await vscode.workspace.applyEdit(we);
+          const applied = await vscode.workspace.applyEdit(we);
+          if (!applied && msg.type === 'progress') {
+            vscode.window.showErrorMessage('Mindmark : la modification de la progression a échoué.');
+            return;
+          }
 
           // après un ajout : sélectionne le texte du nouveau nœud, prêt à taper
           if (msg.type === 'addChild' || msg.type === 'addSibling') {

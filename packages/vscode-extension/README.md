@@ -19,7 +19,7 @@ nœud, signalée par 📝 : aperçu au survol, note complète mise en forme au c
 | Geste | Effet dans le markdown |
 | --- | --- |
 | Double-clic sur un nœud | Renomme le titre |
-| Clic droit | Renommer, ajouter un enfant / un frère, supprimer la branche, couleur, repli à l'ouverture |
+| Clic droit | Renommer, ajouter, supprimer, régler couleur, repli, progression, coût ou priorité |
 | Glisser-déposer un nœud | Déplace la branche entière (niveaux `#` réajustés) |
 | `Ctrl+clic` sur un nœud | Place le curseur sur le titre correspondant |
 | `Tab` / `Entrée` (nœud sélectionné) | Ajoute un enfant / un frère, prêt à être renommé |
@@ -30,6 +30,46 @@ au bord, il devient son frère, avant ou après.
 
 Dans l'autre sens, le nœud de la section où se trouve le curseur est
 surligné dans la carte.
+
+## Progression des tâches
+
+Les cases `- [ ]` et `- [x]` affichent leur progression. Par clic droit sur
+une tâche terminale, choisissez 0, 10, 25, 35, 50, 65, 75, 90 ou 100 %.
+Les valeurs intermédiaires sont conservées dans un commentaire Markdown :
+
+```markdown
+- [ ] Préparer <!-- {"progress": 35} -->
+```
+
+La progression d'un parent est la moyenne de ses branches directes contenant
+des tâches, y compris celles qui sont masquées ou repliées. Les valeurs
+sont arrondies uniquement à l'affichage. Sur un parent, le
+clic droit propose d'appliquer 0 % ou 100 % à toutes les tâches de la
+branche, après confirmation. Le résultat calculé ne réécrit pas
+automatiquement la case Markdown du parent.
+
+## Coût et priorité
+
+Par clic droit sur un titre ou un élément de liste, définissez une priorité
+de 1 à 5 et un coût positif ou nul, sans devise imposée. Ils apparaissent
+sur le nœud et sont enregistrés dans son commentaire Markdown.
+
+Les icônes ◔, ⚑ et ¤ indiquent respectivement la progression, la priorité et
+le coût, avec leur valeur dans un panneau plus clair sous le titre. La priorité
+apparaît à gauche dans un badge coloré selon son niveau. Par exemple :
+
+```markdown
+## Projet <!-- {"priority": 1} -->
+### Conception <!-- {"cost": 12.5} -->
+### Réalisation <!-- {"cost": 20} -->
+```
+
+Par défaut, **Cumul des enfants** additionne les coûts définis des enfants directs,
+y compris masqués ou repliés. Sans coût défini parmi eux, le total est
+non défini. Un coût manuel prend la place du cumul ; il est conservé si le
+cumul est activé, puis retrouvé en le désactivant. Désactiver le cumul sans
+saisir de coût laisse le coût non défini.
+La priorité est indépendante des autres nœuds.
 
 ## Clavier et recherche
 
@@ -42,6 +82,31 @@ niveau choisi, replient le reste et la recentrent.
 `Ctrl+F` (ou `/`, ou le bouton 🔍) recherche dans les titres et les notes,
 sans tenir compte des accents : les branches repliées qui contiennent un
 résultat s'ouvrent, `Entrée` passe au suivant.
+
+## Focus, vues et filtres
+
+Le bouton **Vues** ouvre le panneau ; fermez-le avec **×**, `Échap` ou le
+même bouton. Il permet de concentrer la carte sur le nœud sélectionné,
+ses ancêtres et ses descendants, puis de revenir à la carte complète. Il
+permet aussi de filtrer par texte dans les titres et notes, et par cases
+cochées ou non cochées. Les correspondances, leurs ancêtres et leurs
+descendants restent visibles, sous réserve du pliage.
+
+Sélectionnez une ou plusieurs priorités pour mettre leurs nœuds en évidence :
+les autres sont estompés, sans être masqués. Sans sélection, tous retrouvent
+leur apparence normale. Le pliage reste inchangé et **Effacer les filtres**
+réinitialise aussi cette sélection.
+
+Enregistrez une vue sous un nom pour retrouver sa disposition, la direction
+de l'arbre, son pliage, son focus et ses filtres. Sélectionnez-la puis
+cliquez sur **Appliquer** ; un nom existant est remplacé à l'enregistrement.
+Les vues sont stockées localement dans VS Code, par fichier et espace de
+travail, sans modifier le Markdown : elles ne sont pas partagées avec le
+fichier. Les anciennes vues `mindmarkViews` restent disponibles jusqu'à la
+première sauvegarde ou suppression d'une vue ; la liste est alors copiée
+localement et le frontmatter existant n'est pas effacé. Un renommage ou déplacement de
+nœud, ou l'ajout d'un frère homonyme, peut invalider un focus ou un pliage
+enregistré. La recherche reste indépendante et porte sur la carte filtrée.
 
 ## Métriques
 
@@ -79,7 +144,7 @@ l'ouverture. Les deux se règlent aussi au clic droit.
 ## Exporter
 
 Le bouton **⤓ Exporter** en haut à droite de la carte enregistre la carte
-entière en SVG ou en PNG.
+affichée en SVG ou en PNG, sans l'estompage du filtre de priorités.
 
 ## Bon à savoir
 

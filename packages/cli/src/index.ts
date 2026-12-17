@@ -158,6 +158,7 @@ program
           jsonOptions: result.jsonOptions,
           layout: result.layout,
           lineOffset: result.lineOffset,
+          views: result.views,
         })}\n\n`;
         for (const c of clients) c.write(msg);
         console.log(`[${new Date().toLocaleTimeString()}] ${basename(src)} mis a jour (${clients.size} client(s))`);

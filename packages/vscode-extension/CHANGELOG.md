@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.4.0
+
+- Focus sur une branche, filtres hiérarchiques par texte et cases à cocher
+- Vues nommées enregistrées localement dans VS Code : disposition, direction,
+  pliage, focus et filtres
+- Panneau Vues réorganisé et adapté au thème de VS Code
+- Les anciennes vues du frontmatter restent lisibles et ne sont pas supprimées
+- Progression des tâches par paliers, calcul automatique par branches directes
+  et application aux descendants après confirmation
+- Coût manuel ou cumulé et priorité par nœud, réglables par clic droit
+- Cumul automatique des coûts par défaut, sans annotation dans le Markdown
+- Icônes de progression, priorité et coût sur les nœuds
+- Métadonnées regroupées sous le titre dans un panneau plus clair
+- Priorité mise en évidence à gauche avec une couleur par niveau
+- Filtre de priorités multiples : nœuds correspondants mis en évidence sans masquer les autres
+- Le menu de progression reste ouvert lors du choix d'une valeur
+
 ## 0.3.0
 
 - Métriques de la carte (bouton 📊 ou touche `M`) : nœuds, feuilles,

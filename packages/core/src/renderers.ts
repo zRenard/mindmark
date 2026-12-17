@@ -24,6 +24,40 @@ export const RENDERERS_JS: string = String.raw`
     return (div.textContent || '').trim();
   }
 
+  function displayLabel(node) {
+    var progress = node.payload && node.payload.progress;
+    return stripHtml(node.content).replace(/^\[([ xX])\]\s*/, function (_, checked) {
+      var value = progress ? progress.value : checked.toLowerCase() === 'x' ? 100 : 0;
+      return (value === 100 ? '☑' : value === 0 ? '☐' : '◩') + ' ';
+    });
+  }
+
+  function metadataLabel(node) {
+    var progress = node.payload && node.payload.progress;
+    var style = node.payload && node.payload.style;
+    var cost = node.payload && node.payload.cost;
+    var parts = [];
+    if (progress) {
+      var progressIcon = progress.value === 0 ? '○' : progress.value < 35 ? '◔' :
+        progress.value < 65 ? '◑' : progress.value < 100 ? '◕' : '●';
+      parts.push(progressIcon + ' ' + progress.value + ' %');
+    }
+    if (cost && cost.value !== null) parts.push('¤ ' + String(cost.value).replace('.', ','));
+    var priority = style && style.priority;
+    return parts.length || priority ? { text: parts.join('   '), priority: priority } : null;
+  }
+
+  function accessibleLabel(node) {
+    var label = stripHtml(node.content);
+    var progress = node.payload && node.payload.progress;
+    var style = node.payload && node.payload.style;
+    var cost = node.payload && node.payload.cost;
+    if (progress) label += ', progression ' + progress.value + ' %';
+    if (style && style.priority) label += ', priorité ' + style.priority;
+    if (cost && cost.value !== null) label += ', coût ' + String(cost.value).replace('.', ',');
+    return label;
+  }
+
   function paletteFrom(jsonOptions) {
     var c = jsonOptions && jsonOptions.color;
     return c && c.length ? c : d3.schemeTableau10;
@@ -34,6 +68,49 @@ export const RENDERERS_JS: string = String.raw`
   /* ------------------------------------------------------------------ */
   var ROOT_FILL = '#4a72a8'; // couleur neutre de la boîte racine
   var PAD_X = 12;            // marge interne horizontale d'une boîte
+  var META_H = 24;
+  var META_FONT = '11px sans-serif';
+  var PRIORITY_W = 30;
+  var PRIORITY_COLORS = ['#b91c1c', '#b45309', '#786000', '#1d4ed8', '#475569'];
+
+  function nodeWidth(label, metadata, font) {
+    var metaWidth = metadata ? textWidth(metadata.text, META_FONT) +
+      (metadata.priority ? PRIORITY_W + (metadata.text ? 6 : 0) : 0) : 0;
+    return Math.ceil(Math.max(textWidth(label, font), metaWidth)) + 2 * PAD_X;
+  }
+  function nodeHeight(base, metadata) { return base + (metadata ? META_H : 0); }
+  function drawMetadata(group, metadata, x, y, width, fill) {
+    if (!metadata) return;
+    var lighter = d3.interpolateRgb(fill, '#ffffff')(0.72);
+    group.append('rect')
+      .attr('class', 'mm-metadata-panel')
+      .attr('x', x + 3).attr('y', y + 1)
+      .attr('width', width - 6).attr('height', META_H - 4)
+      .attr('rx', 5).attr('fill', lighter);
+    if (metadata.priority) {
+      var badge = group.append('g').attr('class', 'mm-priority')
+        .attr('aria-hidden', 'true').attr('pointer-events', 'none');
+      badge.append('rect')
+        .attr('x', x + 5).attr('y', y + 3)
+        .attr('width', PRIORITY_W).attr('height', META_H - 8)
+        .attr('rx', 6).attr('fill', PRIORITY_COLORS[metadata.priority - 1]);
+      badge.append('text')
+        .attr('x', x + 5 + PRIORITY_W / 2).attr('y', y + (META_H - 2) / 2)
+        .attr('dy', '0.33em').attr('text-anchor', 'middle')
+        .attr('font-family', 'sans-serif').attr('font-size', 11)
+        .attr('font-weight', 600).attr('fill', '#ffffff')
+        .text('⚑ ' + metadata.priority);
+    }
+    if (metadata.text) {
+      group.append('text')
+        .attr('class', 'mm-metadata')
+        .attr('x', x + width / 2 + (metadata.priority ? (PRIORITY_W + 4) / 2 : 0))
+        .attr('y', y + (META_H - 2) / 2)
+        .attr('dy', '0.33em').attr('text-anchor', 'middle')
+        .attr('font-family', 'sans-serif').attr('font-size', 11)
+        .attr('fill', textColorFor(lighter)).text(metadata.text);
+    }
+  }
 
   function fontForDepth(depth) {
     if (depth === 0) return '600 16px sans-serif';
@@ -322,6 +399,10 @@ export const RENDERERS_JS: string = String.raw`
   // Sert à conserver l'état de pliage pendant l'édition live.
   function assignKeys(all) {
     all.forEach(function (d) {
+      if (d.data.payload && typeof d.data.payload.viewKey === 'string') {
+        d.key = d.data.payload.viewKey;
+        return;
+      }
       var t = stripHtml(d.data.content);
       if (!d.parent) { d.key = t; return; }
       d.parent.seen = d.parent.seen || {};
@@ -368,8 +449,18 @@ export const RENDERERS_JS: string = String.raw`
     });
     return idx;
   }
-  function foldControls(folded, getIndex, rerender, fit) {
+  function foldControls(folded, foldSeen, getIndex, rerender, fit) {
     return {
+      getFolds: function () { return Object.keys(folded).filter(function (key) { return folded[key]; }); },
+      setFolds: function (keys, seenKeys) {
+        Object.keys(folded).forEach(function (key) { delete folded[key]; });
+        keys.forEach(function (key) { folded[key] = true; });
+        if (seenKeys) {
+          Object.keys(foldSeen).forEach(function (key) { delete foldSeen[key]; });
+          seenKeys.forEach(function (key) { foldSeen[key] = true; });
+        }
+        rerender();
+      },
       // n premiers niveaux dépliés, le reste replié (racine = niveau 0),
       // puis la carte est recentrée sur l'ensemble visible
       expandToLevel: function (n) {
@@ -451,9 +542,10 @@ export const RENDERERS_JS: string = String.raw`
 
       // dimensions des boîtes et couleur par branche de niveau 1
       h.each(function (d) {
-        d.label = stripHtml(d.data.content);
-        d.w = Math.ceil(textWidth(d.label, fontForDepth(d.depth))) + 2 * PAD_X;
-        d.h = boxHForDepth(d.depth);
+        d.label = displayLabel(d.data);
+        d.metadata = metadataLabel(d.data);
+        d.w = nodeWidth(d.label, d.metadata, fontForDepth(d.depth));
+        d.h = nodeHeight(boxHForDepth(d.depth), d.metadata);
         d.fill = fillFor(d, palette);
       });
       function fillOf(d) {
@@ -476,7 +568,7 @@ export const RENDERERS_JS: string = String.raw`
 
       var tree = horizontal
         ? d3.tree().nodeSize([ROW, 1]).separation(function (a, b) {
-            return a.parent === b.parent ? 1 : 1.25;
+            return (a.h / 2 + b.h / 2 + (a.parent === b.parent ? 8 : 18)) / ROW;
           })
         : d3.tree().nodeSize([1, 1]).separation(function (a, b) {
             return Math.max(a.parent === b.parent ? 40 : 60, a.w / 2 + b.w / 2 + SIB_PAD);
@@ -531,6 +623,7 @@ export const RENDERERS_JS: string = String.raw`
         .selectAll('g')
         .data(h.descendants())
         .join('g')
+        .classed('mm-priority-dim', function (d) { return !!(d.data.payload && d.data.payload.priorityDim); })
         .attr('transform', function (d) {
           return horizontal
             ? 'translate(' + d.bx + ',' + d.ry + ')'
@@ -549,20 +642,26 @@ export const RENDERERS_JS: string = String.raw`
 
       node.append('text')
         .attr('x', function (d) { return horizontal ? PAD_X : 0; })
-        .attr('y', function (d) { return horizontal ? 0 : d.h / 2; })
+        .attr('y', function (d) { return (horizontal ? 0 : d.h / 2) - (d.metadata ? META_H / 2 : 0); })
         .attr('dy', '0.33em')
         .attr('text-anchor', function () { return horizontal ? 'start' : 'middle'; })
         .attr('font-family', 'sans-serif')
         .attr('font-size', function (d) { return d.depth === 0 ? 16 : d.depth === 1 ? 13 : 12; })
         .attr('font-weight', function (d) { return d.depth <= 1 ? 600 : 400; })
         .attr('fill', function (d) { return textColorFor(fillOf(d)); })
+        .attr('aria-label', function (d) { return accessibleLabel(d.data); })
         .text(function (d) { return d.label; });
+
+      node.each(function (d) {
+        drawMetadata(d3.select(this), d.metadata, horizontal ? 0 : -d.w / 2,
+          (horizontal ? -d.h / 2 : 0) + boxHForDepth(d.depth), d.w, d.fill);
+      });
 
       // icône de note sous le coin de la boîte, texte en infobulle
       var noted = node.filter(function (d) { return !!noteOf(d); });
       noted.append('text')
         .attr('x', function (d) { return horizontal ? 3 : -d.w / 2 + 3; })
-        .attr('y', function (d) { return d.h + 12; })
+        .attr('y', function (d) { return (horizontal ? d.h / 2 : d.h) + 12; })
         .attr('font-size', 11)
         .text(NOTE_ICON)
         .call(bindNote);
@@ -573,7 +672,7 @@ export const RENDERERS_JS: string = String.raw`
       var linked = node.filter(function (d) { return !!linkOf(d); });
       linked.append('text')
         .attr('x', function (d) { return (horizontal ? 0 : -d.w / 2) + (noteOf(d) ? 20 : 3); })
-        .attr('y', function (d) { return d.h + 12; })
+        .attr('y', function (d) { return (horizontal ? d.h / 2 : d.h) + 12; })
         .attr('font-size', 11)
         .attr('fill', '#1971c2')
         .style('cursor', 'pointer')
@@ -608,7 +707,7 @@ export const RENDERERS_JS: string = String.raw`
       notifyRendered(svg.node(), last.root);
     }
 
-    var fc = foldControls(folded, function () { return index; }, function () { render(); },
+    var fc = foldControls(folded, foldSeen, function () { return index; }, function () { render(); },
       function () { fitToView(svg.node(), g, zoom); });
     return {
       layout: 'tree',
@@ -619,6 +718,9 @@ export const RENDERERS_JS: string = String.raw`
       reveal: fc.reveal,
       toggleFold: fc.toggleFold,
       expandToLevel: fc.expandToLevel,
+      getFolds: fc.getFolds,
+      setFolds: fc.setFolds,
+      fit: function () { fitToView(svg.node(), g, zoom); },
       destroy: destroyer(svg),
     };
   }
@@ -652,9 +754,10 @@ export const RENDERERS_JS: string = String.raw`
       applyFolds(all, folded, last.jsonOptions, first, foldSeen);
 
       h.each(function (d) {
-        d.label = stripHtml(d.data.content);
-        d.w = Math.ceil(textWidth(d.label, fontForDepth(d.depth))) + 2 * PAD_X;
-        d.h = boxHForDepth(d.depth);
+        d.label = displayLabel(d.data);
+        d.metadata = metadataLabel(d.data);
+        d.w = nodeWidth(d.label, d.metadata, fontForDepth(d.depth));
+        d.h = nodeHeight(boxHForDepth(d.depth), d.metadata);
         d.fill = fillFor(d, palette);
       });
       function fillOf(d) {
@@ -711,6 +814,7 @@ export const RENDERERS_JS: string = String.raw`
         .selectAll('g')
         .data(h.descendants())
         .join('g')
+        .classed('mm-priority-dim', function (d) { return !!(d.data.payload && d.data.payload.priorityDim); })
         .attr('transform', function (d) { return 'translate(' + d.cx + ',' + d.cy + ')'; })
         .style('cursor', function (d) { return hasKids(d) ? 'pointer' : 'default'; })
         .on('click', toggle);
@@ -725,12 +829,19 @@ export const RENDERERS_JS: string = String.raw`
 
       node.append('text')
         .attr('text-anchor', 'middle')
+        .attr('y', function (d) { return d.metadata ? -META_H / 2 : 0; })
         .attr('dy', '0.33em')
         .attr('font-family', 'sans-serif')
         .attr('font-size', function (d) { return d.depth === 0 ? 16 : d.depth === 1 ? 13 : 12; })
         .attr('font-weight', function (d) { return d.depth <= 1 ? 600 : 400; })
         .attr('fill', function (d) { return textColorFor(fillOf(d)); })
+        .attr('aria-label', function (d) { return accessibleLabel(d.data); })
         .text(function (d) { return d.label; });
+
+      node.each(function (d) {
+        drawMetadata(d3.select(this), d.metadata, -d.w / 2,
+          -d.h / 2 + boxHForDepth(d.depth), d.w, d.fill);
+      });
 
       // icône de note sous le coin de la boîte, texte en infobulle
       var noted = node.filter(function (d) { return !!noteOf(d); });
@@ -779,7 +890,7 @@ export const RENDERERS_JS: string = String.raw`
       notifyRendered(svg.node(), last.root);
     }
 
-    var fc = foldControls(folded, function () { return index; }, function () { render(); },
+    var fc = foldControls(folded, foldSeen, function () { return index; }, function () { render(); },
       function () { fitToView(svg.node(), g, zoom); });
     return {
       layout: 'radial',
@@ -790,6 +901,9 @@ export const RENDERERS_JS: string = String.raw`
       reveal: fc.reveal,
       toggleFold: fc.toggleFold,
       expandToLevel: fc.expandToLevel,
+      getFolds: fc.getFolds,
+      setFolds: fc.setFolds,
+      fit: function () { fitToView(svg.node(), g, zoom); },
       destroy: destroyer(svg),
     };
   }
@@ -824,9 +938,10 @@ export const RENDERERS_JS: string = String.raw`
 
       // dimensions des boîtes et couleur par branche de niveau 1
       h.each(function (d) {
-        d.label = stripHtml(d.data.content);
-        d.w = Math.ceil(textWidth(d.label, fontForDepth(d.depth))) + 2 * PAD_X;
-        d.h = boxHForDepth(d.depth);
+        d.label = displayLabel(d.data);
+        d.metadata = metadataLabel(d.data);
+        d.w = nodeWidth(d.label, d.metadata, fontForDepth(d.depth));
+        d.h = nodeHeight(boxHForDepth(d.depth), d.metadata);
         d.fill = fillFor(d, palette);
       });
       function fillOf(d) {
@@ -866,7 +981,7 @@ export const RENDERERS_JS: string = String.raw`
 
       // position verticale : un d3.tree par côté, centré sur la racine
       var tree = d3.tree().nodeSize([ROW, 1]).separation(function (a, b) {
-        return a.parent === b.parent ? 1 : 1.25;
+        return (a.h / 2 + b.h / 2 + (a.parent === b.parent ? 8 : 18)) / ROW;
       });
       [rightKids, leftKids].forEach(function (sideKids, si) {
         if (!sideKids.length) return;
@@ -911,6 +1026,7 @@ export const RENDERERS_JS: string = String.raw`
         .selectAll('g')
         .data(h.descendants())
         .join('g')
+        .classed('mm-priority-dim', function (d) { return !!(d.data.payload && d.data.payload.priorityDim); })
         .attr('transform', function (d) {
           return 'translate(' + d.bx + ',' + d.ry + ')';
         })
@@ -929,12 +1045,19 @@ export const RENDERERS_JS: string = String.raw`
 
       node.append('text')
         .attr('x', PAD_X)
+        .attr('y', function (d) { return d.metadata ? -META_H / 2 : 0; })
         .attr('dy', '0.33em')
         .attr('font-family', 'sans-serif')
         .attr('font-size', function (d) { return d.depth === 0 ? 16 : d.depth === 1 ? 13 : 12; })
         .attr('font-weight', function (d) { return d.depth <= 1 ? 600 : 400; })
         .attr('fill', function (d) { return textColorFor(fillOf(d)); })
+        .attr('aria-label', function (d) { return accessibleLabel(d.data); })
         .text(function (d) { return d.label; });
+
+      node.each(function (d) {
+        drawMetadata(d3.select(this), d.metadata, 0,
+          -d.h / 2 + boxHForDepth(d.depth), d.w, d.fill);
+      });
 
       // icône de note sous le coin de la boîte, texte en infobulle
       var noted = node.filter(function (d) { return !!noteOf(d); });
@@ -984,7 +1107,7 @@ export const RENDERERS_JS: string = String.raw`
       notifyRendered(svg.node(), last.root);
     }
 
-    var fc = foldControls(folded, function () { return index; }, function () { render(); },
+    var fc = foldControls(folded, foldSeen, function () { return index; }, function () { render(); },
       function () { fitToView(svg.node(), g, zoom); });
     return {
       layout: 'map',
@@ -995,6 +1118,9 @@ export const RENDERERS_JS: string = String.raw`
       reveal: fc.reveal,
       toggleFold: fc.toggleFold,
       expandToLevel: fc.expandToLevel,
+      getFolds: fc.getFolds,
+      setFolds: fc.setFolds,
+      fit: function () { fitToView(svg.node(), g, zoom); },
       destroy: destroyer(svg),
     };
   }
@@ -1017,30 +1143,32 @@ export const RENDERERS_JS: string = String.raw`
     var FONT_CAT = '600 13px sans-serif';
     var FONT_ROOT = '600 15px sans-serif';
     var LEAF_DY = 30; // espace vertical entre deux arêtes secondaires
-    var SUB_DY = 15;  // hauteur d'une ligne de sous-détail
     var TAN = Math.tan(62 * Math.PI / 180); // pente des grandes arêtes
 
     return {
       layout: 'fishbone',
       setData: function (root, jsonOptions) {
         var palette = paletteFrom(jsonOptions);
-        var title = stripHtml(root.content) || 'Mindmap';
+        var title = displayLabel(root) || 'Mindmap';
+        var rootMetadata = metadataLabel(root);
         var titleLink = linkOf(root);
         var titleDisplay = title + (titleLink ? ' ' + LINK_ICON : '');
 
         var cats = (root.children || []).map(function (cat, i) {
           var leaves = (cat.children || []).map(function (leaf) {
             return {
-              label: stripHtml(leaf.content) + (noteOf(leaf) ? ' ' + NOTE_ICON : '') +
+              label: displayLabel(leaf) + (noteOf(leaf) ? ' ' + NOTE_ICON : '') +
                 (linkOf(leaf) ? ' ' + LINK_ICON : ''),
+              metadata: metadataLabel(leaf),
               notes: noteOf(leaf),
               link: linkOf(leaf),
               node: leaf,
               subs: (leaf.children || []).map(function (s) {
                 return {
                   node: s,
-                  label: stripHtml(s.content) + (noteOf(s) ? ' ' + NOTE_ICON : '') +
+                  label: displayLabel(s) + (noteOf(s) ? ' ' + NOTE_ICON : '') +
                     (linkOf(s) ? ' ' + LINK_ICON : ''),
+                  metadata: metadataLabel(s),
                   link: linkOf(s),
                 };
               }),
@@ -1051,14 +1179,22 @@ export const RENDERERS_JS: string = String.raw`
           var acc = 0;
           var pos = [];
           leaves.forEach(function (lf) {
-            acc += LEAF_DY;
+            var leafHeight = nodeHeight(boxHForDepth(2), lf.metadata);
+            acc += leafHeight / 2 + 4;
             pos.push(acc);
-            acc += lf.subs.length * SUB_DY;
+            var end = acc + leafHeight / 2;
+            lf.subs.forEach(function (sub) {
+              var subHeight = nodeHeight(22, sub.metadata);
+              sub.offset = end + 4 + subHeight / 2 - acc;
+              end += 4 + subHeight;
+            });
+            acc = end;
           });
           return {
             node: cat,
-            label: stripHtml(cat.content) + (noteOf(cat) ? ' ' + NOTE_ICON : '') +
+            label: displayLabel(cat) + (noteOf(cat) ? ' ' + NOTE_ICON : '') +
               (linkOf(cat) ? ' ' + LINK_ICON : ''),
+            metadata: metadataLabel(cat),
             notes: noteOf(cat),
             link: linkOf(cat),
             color: styleOf(cat).color || palette[i % palette.length],
@@ -1075,12 +1211,12 @@ export const RENDERERS_JS: string = String.raw`
         var step = 140;
         cats.forEach(function (c) {
           c.leaves.forEach(function (lf) {
-            step = Math.max(step, textWidth(lf.label, FONT_LEAF) + 66);
+            step = Math.max(step, nodeWidth(lf.label, lf.metadata, FONT_LEAF) + 42);
             lf.subs.forEach(function (s) {
-              step = Math.max(step, textWidth(s.label, FONT_SUB) + 70);
+              step = Math.max(step, nodeWidth(s.label, s.metadata, FONT_SUB) + 46);
             });
           });
-          step = Math.max(step, textWidth(c.label, FONT_CAT) + 40);
+          step = Math.max(step, nodeWidth(c.label, c.metadata, FONT_CAT) + 16);
         });
 
         g.selectAll('*').remove();
@@ -1100,21 +1236,23 @@ export const RENDERERS_JS: string = String.raw`
 
         // tête : le sujet, en boîte colorée comme la racine des autres layouts
         var rootFill = styleOf(root).color || ROOT_FILL;
-        var rootW = textWidth(titleDisplay, FONT_ROOT) + 2 * PAD_X;
-        var rootH = boxHForDepth(0);
+        var rootW = nodeWidth(titleDisplay, rootMetadata, FONT_ROOT);
+        var rootH = nodeHeight(boxHForDepth(0), rootMetadata);
         // chaque nœud (boîte + texte) dans un <g> portant son nœud markmap :
         // navigation, renommage, menu et glisser-déposer le retrouvent
-        var rootG = g.append('g').datum(root);
+        var rootG = g.append('g').datum(root).classed('mm-priority-dim', !!(root.payload && root.payload.priorityDim));
         rootG.append('rect')
           .attr('x', headX + 10).attr('y', -rootH / 2)
           .attr('width', rootW).attr('height', rootH).attr('rx', 10)
           .attr('fill', rootFill);
         var titleText = rootG.append('text')
-          .attr('x', headX + 10 + rootW / 2).attr('y', 0)
+          .attr('x', headX + 10 + rootW / 2).attr('y', rootMetadata ? -META_H / 2 : 0)
           .attr('dy', '0.33em').attr('text-anchor', 'middle')
           .attr('font-family', 'sans-serif').attr('font-size', 15).attr('font-weight', 600)
           .attr('fill', textColorFor(rootFill))
+          .attr('aria-label', accessibleLabel(root))
           .text(titleDisplay);
+        drawMetadata(rootG, rootMetadata, headX + 10, -rootH / 2 + boxHForDepth(0), rootW, rootFill);
         if (titleLink) {
           titleText.style('cursor', 'pointer')
             .on('click', function () { openExternal(titleLink); })
@@ -1137,20 +1275,22 @@ export const RENDERERS_JS: string = String.raw`
             .attr('stroke', c.color).attr('stroke-width', 2);
 
           // boîte de catégorie, centrée sur la pointe de l'arête
-          var catW = Math.ceil(textWidth(c.label, FONT_CAT)) + 2 * PAD_X;
-          var catH = boxHForDepth(1);
-          var catCy = tipY + s * 16;
-          var catG = cg.append('g').datum(c.node);
+          var catW = nodeWidth(c.label, c.metadata, FONT_CAT);
+          var catH = nodeHeight(boxHForDepth(1), c.metadata);
+          var catCy = tipY + s * (catH / 2 + 1);
+          var catG = cg.append('g').datum(c.node).classed('mm-priority-dim', !!(c.node.payload && c.node.payload.priorityDim));
           catG.append('rect')
             .attr('x', tipX - catW / 2).attr('y', catCy - catH / 2)
             .attr('width', catW).attr('height', catH).attr('rx', 8)
             .attr('fill', c.color);
           var catText = catG.append('text')
-            .attr('x', tipX).attr('y', catCy)
+            .attr('x', tipX).attr('y', catCy - (c.metadata ? META_H / 2 : 0))
             .attr('dy', '0.33em').attr('text-anchor', 'middle')
             .attr('font-family', 'sans-serif').attr('font-size', 13).attr('font-weight', 600)
             .attr('fill', textColor)
+            .attr('aria-label', accessibleLabel(c.node))
             .text(c.label);
+          drawMetadata(catG, c.metadata, tipX - catW / 2, catCy - catH / 2 + boxHForDepth(1), catW, c.color);
           if (c.notes) bindNote(catText, !c.link);
           if (c.link) {
             catText.style('cursor', 'pointer')
@@ -1160,8 +1300,8 @@ export const RENDERERS_JS: string = String.raw`
           c.leaves.forEach(function (lf, k) {
             var bx = x0 - c.pos[k] / TAN;
             var by = s * c.pos[k];
-            var leafW = Math.ceil(textWidth(lf.label, FONT_LEAF)) + 2 * PAD_X;
-            var leafH = boxHForDepth(2);
+            var leafW = nodeWidth(lf.label, lf.metadata, FONT_LEAF);
+            var leafH = nodeHeight(boxHForDepth(2), lf.metadata);
             var lineEnd = bx - 6; // où le trait rencontre la boîte
             var boxLeft = lineEnd - leafW;
             var leafColor = styleOf(lf.node).color || c.color;
@@ -1171,17 +1311,19 @@ export const RENDERERS_JS: string = String.raw`
               .attr('x2', lineEnd).attr('y2', by)
               .attr('stroke', leafColor).attr('stroke-width', 1.3).attr('stroke-opacity', 0.85);
 
-            var leafG = cg.append('g').datum(lf.node);
+            var leafG = cg.append('g').datum(lf.node).classed('mm-priority-dim', !!(lf.node.payload && lf.node.payload.priorityDim));
             leafG.append('rect')
               .attr('x', boxLeft).attr('y', by - leafH / 2)
               .attr('width', leafW).attr('height', leafH).attr('rx', 6)
               .attr('fill', leafColor);
             var leafText = leafG.append('text')
-              .attr('x', boxLeft + leafW / 2).attr('y', by)
+              .attr('x', boxLeft + leafW / 2).attr('y', by - (lf.metadata ? META_H / 2 : 0))
               .attr('dy', '0.33em').attr('text-anchor', 'middle')
               .attr('font-family', 'sans-serif').attr('font-size', 12)
               .attr('fill', textColorFor(leafColor))
+              .attr('aria-label', accessibleLabel(lf.node))
               .text(lf.label);
+            drawMetadata(leafG, lf.metadata, boxLeft, by - leafH / 2 + boxHForDepth(2), leafW, leafColor);
             if (lf.notes) bindNote(leafText, !lf.link);
             if (lf.link) {
               leafText.style('cursor', 'pointer')
@@ -1190,21 +1332,24 @@ export const RENDERERS_JS: string = String.raw`
 
             // sous-détails empilés du côté extérieur de la ligne
             lf.subs.forEach(function (sub, j) {
-              var subW = Math.ceil(textWidth(sub.label, FONT_SUB)) + 2 * PAD_X;
-              var subCy = by + s * (20 + j * SUB_DY);
+              var subW = nodeWidth(sub.label, sub.metadata, FONT_SUB);
+              var subH = nodeHeight(SUB_H, sub.metadata);
+              var subCy = by + s * sub.offset;
               var subLeft = lineEnd - subW;
               var subColor = styleOf(sub.node).color || leafColor;
-              var subG = cg.append('g').datum(sub.node);
+              var subG = cg.append('g').datum(sub.node).classed('mm-priority-dim', !!(sub.node.payload && sub.node.payload.priorityDim));
               subG.append('rect')
-                .attr('x', subLeft).attr('y', subCy - SUB_H / 2)
-                .attr('width', subW).attr('height', SUB_H).attr('rx', 5)
+                .attr('x', subLeft).attr('y', subCy - subH / 2)
+                .attr('width', subW).attr('height', subH).attr('rx', 5)
                 .attr('fill', subColor).attr('fill-opacity', 0.6);
               var subText = subG.append('text')
-                .attr('x', subLeft + subW / 2).attr('y', subCy)
+                .attr('x', subLeft + subW / 2).attr('y', subCy - (sub.metadata ? META_H / 2 : 0))
                 .attr('dy', '0.32em').attr('text-anchor', 'middle')
                 .attr('font-family', 'sans-serif').attr('font-size', 11)
                 .attr('fill', textColorFor(subColor))
+                .attr('aria-label', accessibleLabel(sub.node))
                 .text(sub.label);
+              drawMetadata(subG, sub.metadata, subLeft, subCy - subH / 2 + SUB_H, subW, subColor);
               if (noteOf(sub.node)) bindNote(subText, !sub.link);
               if (sub.link) {
                 subText.style('cursor', 'pointer')
@@ -1221,6 +1366,7 @@ export const RENDERERS_JS: string = String.raw`
       reveal: function () { return false; },
       toggleFold: function () { return false; },
       expandToLevel: function () { fitToView(svg.node(), g, zoom); return false; },
+      fit: function () { fitToView(svg.node(), g, zoom); },
       destroy: destroyer(svg),
     };
   }
@@ -1857,7 +2003,8 @@ export const RENDERERS_JS: string = String.raw`
 
   function isTyping(e) {
     var t = e.target;
-    return !!(t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable));
+    return !!(t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' ||
+      t.tagName === 'SELECT' || t.tagName === 'BUTTON' || t.isContentEditable));
   }
   function onKeyDown(e) {
     if (isTyping(e) || document.querySelector('.mm-note-modal')) return;
@@ -2034,6 +2181,108 @@ export const RENDERERS_JS: string = String.raw`
           menu.appendChild(b);
         });
 
+        var progress = n.payload && n.payload.progress;
+        if (progress) {
+          var group = document.createElement('div');
+          group.className = 'mm-progress-control';
+          var label = document.createElement('label');
+          label.textContent = progress.calculated ? 'Progression des tâches' : 'Progression';
+          var choices = document.createElement('select');
+          choices.setAttribute('aria-label', label.textContent);
+          var placeholder = document.createElement('option');
+          placeholder.value = '';
+          placeholder.textContent = progress.calculated ? 'Appliquer aux descendants…' : 'Choisir une progression…';
+          choices.appendChild(placeholder);
+          (progress.calculated ? [0, 100] : [0, 10, 25, 35, 50, 65, 75, 90, 100]).forEach(function (value) {
+            var option = document.createElement('option');
+            option.value = String(value);
+            option.textContent = value + ' %';
+            choices.appendChild(option);
+          });
+          choices.addEventListener('change', function () {
+            if (choices.value === '') return;
+            var value = Number(choices.value);
+            closeMenu();
+            onAction('progress', hit.lines[0], JSON.stringify({ value: value, cascade: progress.calculated }));
+          });
+          label.appendChild(choices);
+          group.appendChild(label);
+          menu.appendChild(group);
+        }
+
+        if (n.payload && n.payload.tag !== 'pre') {
+          var metadata = document.createElement('div');
+          metadata.className = 'mm-progress-control mm-metadata-control';
+          var priorityLabel = document.createElement('label');
+          priorityLabel.textContent = 'Priorité';
+          var priority = document.createElement('select');
+          priority.setAttribute('aria-label', 'Priorité');
+          var none = document.createElement('option');
+          none.value = '';
+          none.textContent = 'Non définie';
+          priority.appendChild(none);
+          [1, 2, 3, 4, 5].forEach(function (value) {
+            var option = document.createElement('option');
+            option.value = String(value);
+            option.textContent = 'Priorité ' + value;
+            priority.appendChild(option);
+          });
+          priority.value = style.priority ? String(style.priority) : '';
+          priority.addEventListener('change', function () {
+            onAction('style', hit.lines[0], JSON.stringify({ priority: priority.value ? Number(priority.value) : null }));
+            closeMenu();
+          });
+          priorityLabel.appendChild(priority);
+          metadata.appendChild(priorityLabel);
+
+          var costLabel = document.createElement('label');
+          costLabel.textContent = 'Coût';
+          var costInput = document.createElement('input');
+          costInput.type = 'number';
+          costInput.min = '0';
+          costInput.step = 'any';
+          costInput.placeholder = 'Non défini';
+          costInput.setAttribute('aria-label', 'Coût');
+          costInput.value = typeof style.cost === 'number' ? String(style.cost) : '';
+          costLabel.appendChild(costInput);
+          metadata.appendChild(costLabel);
+          var modeLabel = document.createElement('label');
+          modeLabel.className = 'mm-cost-mode';
+          var cumulative = document.createElement('input');
+          cumulative.type = 'checkbox';
+          cumulative.checked = !!(n.payload.cost && n.payload.cost.cumulative);
+          modeLabel.appendChild(cumulative);
+          modeLabel.appendChild(document.createTextNode(' Cumul des enfants'));
+          metadata.appendChild(modeLabel);
+          function updateCostMode() { costInput.disabled = cumulative.checked; }
+          cumulative.addEventListener('change', updateCostMode);
+          updateCostMode();
+          var saveCost = document.createElement('button');
+          saveCost.type = 'button';
+          saveCost.textContent = 'Appliquer le coût';
+          saveCost.addEventListener('click', function () {
+            if (!cumulative.checked && (!costInput.validity.valid ||
+                (costInput.value !== '' && (!Number.isFinite(Number(costInput.value)) || Number(costInput.value) < 0)))) {
+              costInput.setCustomValidity('Saisissez un coût positif ou nul.');
+              costInput.reportValidity();
+              return;
+            }
+            costInput.setCustomValidity('');
+            var patch;
+            if (cumulative.checked) {
+              patch = { costCumulative: typeof style.cost === 'number' ? true : null };
+            } else {
+              patch = { costCumulative: costInput.value === '' ? false : null,
+                cost: costInput.value === '' ? null : Number(costInput.value) };
+            }
+            onAction('style', hit.lines[0], JSON.stringify(patch));
+            closeMenu();
+          });
+          costInput.addEventListener('input', function () { costInput.setCustomValidity(''); });
+          metadata.appendChild(saveCost);
+          menu.appendChild(metadata);
+        }
+
         // couleur du nœud (héritée par sa branche) : pastilles + défaut
         var swatches = document.createElement('div');
         swatches.className = 'mm-swatches';
@@ -2055,10 +2304,16 @@ export const RENDERERS_JS: string = String.raw`
         menu.style.left = e.clientX + 'px';
         menu.style.top = e.clientY + 'px';
         document.body.appendChild(menu);
+        menu.style.left = Math.max(8, Math.min(e.clientX, window.innerWidth - menu.offsetWidth - 8)) + 'px';
+        menu.style.top = Math.max(8, Math.min(e.clientY, window.innerHeight - menu.offsetHeight - 8)) + 'px';
         // tout clic ailleurs referme le menu (au tick suivant, sinon
         // le contextmenu en cours le fermerait immédiatement)
         setTimeout(function () {
-          document.addEventListener('click', closeMenu, { once: true });
+          function outside(event) {
+            if (!menu.isConnected) { document.removeEventListener('click', outside); return; }
+            if (!menu.contains(event.target)) { closeMenu(); document.removeEventListener('click', outside); }
+          }
+          document.addEventListener('click', outside);
         }, 0);
       }, true);
     },
@@ -2235,8 +2490,8 @@ export const RENDERERS_JS: string = String.raw`
     var cg = clone.querySelector('g');
     cg.removeAttribute('transform');
     // états d'interaction : sans objet dans un export
-    clone.querySelectorAll('.mm-active, .mm-dragging, .mm-drop-target').forEach(function (el) {
-      el.classList.remove('mm-active', 'mm-dragging', 'mm-drop-target');
+    clone.querySelectorAll('.mm-active, .mm-dragging, .mm-drop-target, .mm-priority-dim').forEach(function (el) {
+      el.classList.remove('mm-active', 'mm-dragging', 'mm-drop-target', 'mm-priority-dim');
     });
     if (background) {
       var bg = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
@@ -2279,7 +2534,14 @@ export const RENDERERS_JS: string = String.raw`
   };
 
   window.mindmapSearch = { open: openSearch, close: closeSearch };
-  window.mindmapKeys = { toggleHelp: toggleHelp, select: function (line) { select(line, true); } };
+  window.mindmapKeys = {
+    toggleHelp: toggleHelp,
+    select: function (line) { select(line, true); },
+    selectedKey: function () {
+      var entry = selectedLine != null && view.index[selectedLine];
+      return entry && entry.node.payload ? entry.node.payload.viewKey : null;
+    },
+  };
   window.mindmapMetrics = { toggle: toggleMetrics, close: closeMetrics };
 
   window.createMindmapRenderer = function (layout, selector) {
