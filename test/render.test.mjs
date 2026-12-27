@@ -1796,7 +1796,7 @@ test('édition : clic droit ouvre le menu, actions émises', () => {
   let buttons = [...menu.querySelectorAll(':scope > button')];
   assert.deepEqual(
     buttons.map((b) => b.textContent),
-    ['Ajouter un nœud enfant', 'Ajouter un nœud frère', 'Supprimer la branche', "Replier à l'ouverture"]
+    ['Ajouter un nœud enfant', 'Ajouter un nœud frère', 'Supprimer la branche', "Replier à l'ouverture", 'Relier à un autre nœud…']
   );
   buttons.find((b) => b.textContent === 'Supprimer la branche').click();
   assert.equal(window.document.querySelector('.mm-menu'), null, 'menu refermé');
@@ -1809,7 +1809,7 @@ test('édition : clic droit ouvre le menu, actions émises', () => {
   contextOn('Séances manquées');
   menu = window.document.querySelector('.mm-menu');
   buttons = [...menu.querySelectorAll(':scope > button')];
-  assert.deepEqual(buttons.map((b) => b.textContent), ['Ajouter un nœud enfant'], 'racine protégée');
+  assert.deepEqual(buttons.map((b) => b.textContent), ['Ajouter un nœud enfant', 'Relier à un autre nœud…'], 'racine protégée');
   buttons[0].click();
   assert.equal(actions[1].action, 'addChild');
   map.destroy();
@@ -1913,6 +1913,46 @@ test('édition : double-clic sur une branche renomme sans plier (rapide ou lent)
     assert.ok(textsOf(svg).includes('Météo'), layout + ' : pas encore replié');
     await wait(300);
     assert.ok(!textsOf(svg).includes('Météo'), layout + ' : replié');
+    view.destroy();
+  }
+});
+
+test('Ctrl+clic sur le bouton + : déplie toute la branche', async () => {
+  const root = parse('# R\n## A\n### A1\n#### A2 <!-- {"fold": true} -->\n##### A3\n## B\n### B1\n').root;
+  for (const layout of ['tree', 'map', 'radial']) {
+    const { window, svg } = makeDom();
+    const view = window.createMindmapRenderer(layout, '#mindmap');
+    view.setData(root, { initialExpandLevel: 1 });
+    const revealed = [];
+    window.mindmapNavigation.attach('#mindmap', (line) => revealed.push(line));
+    const click = (init) => {
+      const g = [...svg.querySelectorAll('g')].find((n) => n.querySelector(':scope > rect')
+        && [...n.querySelectorAll(':scope > text')].some((t) => t.textContent === 'A'));
+      g.querySelector('.mm-fold circle').dispatchEvent(new window.MouseEvent('click', { bubbles: true, ...init }));
+    };
+    const has = (label) => textsOf(svg).includes(label);
+
+    assert.ok(!has('A1'), layout + ' : branche repliée au départ');
+    click({});
+    assert.ok(has('A1') && !has('A2'), layout + ' : clic simple, un seul niveau');
+    click({});
+    for (const mod of ['ctrlKey', 'metaKey']) {
+      view.expandToLevel(1);
+      click({ [mod]: true, detail: 1 });
+      assert.ok(has('A1') && has('A2') && has('A3'), layout + ' : toute la branche dépliée, ' + mod);
+      assert.ok(!has('B1'), layout + ' : autre branche inchangée');
+    }
+    view.setData(root, {});
+    assert.ok(has('A3'), layout + ' : conservé après mise à jour');
+
+    // clic simple appliqué, puis Ctrl+clic rapproché (detail 2) : pas d'annulation
+    view.expandToLevel(1);
+    click({ detail: 1 });
+    await new Promise((r) => setTimeout(r, 300));
+    click({ ctrlKey: true, detail: 2 });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.ok(has('A3'), layout + ' : reste dépliée');
+    assert.deepEqual(revealed, [], layout + ' : le curseur ne saute pas au titre');
     view.destroy();
   }
 });
@@ -2493,4 +2533,287 @@ test('renderHtml : bouton métriques et fonctions embarquées', () => {
   const m = window.mindmapComputeMetrics(JSON.parse(JSON.stringify(result.root)));
   assert.ok(window.mindmapFormatMetrics(m).includes('| Nœuds | ' + m.nodes + ' |'));
   assert.equal(m.nodes, computeMetrics(result.root).nodes);
+});
+
+// Date locale AAAA-MM-JJ décalée de n jours
+const isoDay = (n) => {
+  const d = new Date();
+  const s = new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+  return [s.getFullYear(), String(s.getMonth() + 1).padStart(2, '0'), String(s.getDate()).padStart(2, '0')].join('-');
+};
+const LAYOUTS = ['tree', 'map', 'radial', 'fishbone'];
+
+test('étiquettes : reconnaissance dans les titres et réécriture de la ligne', () => {
+  const { setLineTags } = require('@mindmark/core');
+  const kids = (src) => parse('# R\n' + src).root.children.map((n) => n.payload);
+  const [c, d, e, a, b, f] = kids([
+    '- [ ] #seul',
+    '- `#code` et [lien #x](u) @paul.martin',
+    '- Gras **#fort**',
+    '## Corriger @marie le login #bug #été-2027 <!-- {"priority": 2} -->',
+    '## Ticket #12, C#, a@b.fr, @types/node, #1a',
+    '## Fin #ok.',
+  ].join('\n'));
+  assert.deepEqual(a.tags, ['@marie', '#bug', '#été-2027']);
+  assert.deepEqual(a.tailTags, ['#bug', '#été-2027'], 'seules celles de fin deviennent des badges');
+  assert.equal(b.tags, undefined);
+  assert.deepEqual([c.tags, c.tailTags], [['#seul'], undefined], 'un titre garde toujours un texte');
+  assert.deepEqual([d.tags, d.tailTags], [['@paul.martin'], ['@paul.martin']]);
+  assert.deepEqual([e.tags, e.tailTags], [['#fort'], undefined]);
+  assert.deepEqual([f.tags, f.tailTags], [['#ok'], undefined]);
+
+  assert.equal(setLineTags('## A @x fin #b <!-- {"cost": 1} -->', '#c @d #c'), '## A @x fin #c @d <!-- {"cost": 1} -->');
+  assert.equal(setLineTags('- [ ] A #b', ''), '- [ ] A');
+  assert.equal(setLineTags('## A', 'sans-diese'), null);
+  assert.equal(setLineTags('texte', '#a'), null);
+  assert.equal(nodeEdit(['# R', '```', '# x', '```'], 'tags', 2, '#a'), null, 'bloc de code');
+  assert.deepEqual(nodeEdit(['# R', '## A'], 'tags', 1, '#a'), { start: 1, end: 2, insert: ['## A #a'] });
+});
+
+test('échéance et étiquettes : validation, badges et accessibilité (4 layouts)', () => {
+  const { setLineStyle } = require('@mindmark/core');
+  assert.equal(setLineStyle('## A', { due: '2027-02-28' }), '## A <!-- {"due": "2027-02-28"} -->');
+  for (const due of ['2027-02-30', '28/02/2027', '', 20270228]) assert.equal(setLineStyle('## A', { due }), null);
+  assert.equal(setLineStyle('## A <!-- {"due": "2027-02-28"} -->', { due: null }), '## A');
+
+  const root = parse(['# R', '## Retard #bug <!-- {"due": "' + isoDay(-1) + '", "priority": 1} -->',
+    '- [x] Fait <!-- {"due": "' + isoDay(-1) + '"} -->',
+    '## Jour <!-- {"due": "' + isoDay(0) + '"} -->', '## Sept <!-- {"due": "' + isoDay(7) + '"} -->',
+    '## Loin <!-- {"due": "' + isoDay(8) + '"} -->'].join('\n')).root;
+  root.children[0].payload.progress = undefined; // parent d'une tâche faite : testé à part
+  for (const layout of LAYOUTS) {
+    const { window, svg } = makeDom();
+    const view = window.createMindmapRenderer(layout, '#mindmap');
+    view.setData(root, {});
+    const group = (label) => [...svg.querySelectorAll('text')].find((t) => t.textContent === label).parentNode;
+    const due = (label) => group(label).querySelector('.mm-due').getAttribute('class');
+    assert.match(due('Retard'), /overdue/, layout);
+    assert.match(due('☑ Fait'), /done/, layout);
+    assert.match(due('Jour'), /week/, layout);
+    assert.match(due('Sept'), /week/, layout);
+    assert.match(due('Loin'), /later/, layout);
+    assert.equal(group('Retard').querySelector('.mm-tag text').textContent, '#bug');
+    assert.match(group('Retard').querySelector('text').getAttribute('aria-label'), /#bug.*échéance .*en retard/);
+    // les badges se suivent sans se chevaucher et tiennent dans la boîte
+    const rects = [...group('Retard').querySelectorAll('.mm-priority rect, .mm-due rect, .mm-tag rect')]
+      .map((r) => [+r.getAttribute('x'), +r.getAttribute('width')]);
+    assert.equal(rects.length, 3);
+    rects.slice(1).forEach(([x], i) => assert.ok(x >= rects[i][0] + rects[i][1]));
+    const box = group('Retard').querySelector('rect');
+    assert.ok(rects[2][0] + rects[2][1] <= +box.getAttribute('x') + +box.getAttribute('width'));
+    view.destroy();
+  }
+});
+
+test('filtres : échéance et étiquettes, vues enregistrées', () => {
+  const { window } = makeDom();
+  window.eval(VIEW_STATE_JS);
+  const root = parse(['# R', '## A @marie #bug <!-- {"due": "' + isoDay(-2) + '"} -->', '## B @paul #bug',
+    '## C @marie #doc <!-- {"due": "' + isoDay(3) + '"} -->', '- [x] D <!-- {"due": "' + isoDay(-2) + '"} -->',
+    '## E <!-- {"due": "' + isoDay(30) + '"} -->'].join('\n')).root;
+  const kids = (state) => window.mindmapViewState.prepare(root, { focus: null, ...state })
+    .children.map((n) => n.content[0]).join('');
+  assert.equal(kids({}), 'ABCE');
+  assert.equal(kids({ due: 'overdue' }), 'A', 'une tâche terminée n\'est pas en retard');
+  assert.equal(kids({ due: 'week' }), '', 'C est terminé (sa seule tâche est faite)');
+  assert.equal(kids({ due: 'any' }), 'ACE');
+  assert.equal(kids({ tags: ['#bug'] }), 'AB');
+  assert.equal(kids({ tags: ['#bug', '#doc'] }), 'ABC', 'un des sujets');
+  assert.equal(kids({ tags: ['#bug', '@marie'] }), 'A', 'personne ET sujet');
+
+  const view = { name: 'V', layout: 'tree', direction: 'right', folded: [], focus: null, keyword: '', checkbox: 'all', due: 'week', tags: ['#bug'] };
+  assert.deepEqual(parse(updateSavedViews('# R\n', [view])).views, [view]);
+  assert.throws(() => updateSavedViews('# R\n', [{ ...view, due: 'demain' }]));
+});
+
+test('relations : édition, identifiants et retrait', () => {
+  const apply = (lines, ...args) => {
+    const e = nodeEdit(lines, ...args);
+    if (!e) return null;
+    const out = lines.slice();
+    out.splice(e.start, e.end - e.start, ...e.insert);
+    return out;
+  };
+  const src = ['---', 'title: x', '---', '# R', '## Écran d\'accueil #ui', 'note', '- [ ] Tâche <!-- {"priority": 1} -->'];
+  const one = apply(src, 'link', 6, undefined, { line: 4 });
+  assert.equal(one[4], '## Écran d\'accueil #ui <!-- {"id": "ecran-d-accueil"} -->');
+  assert.equal(one[6], '- [ ] Tâche <!-- {"priority": 1, "links": ["ecran-d-accueil"]} -->');
+  assert.equal(one[5], 'note');
+  assert.equal(nodeEdit(one, 'link', 6, undefined, { line: 4 }), null, 'déjà reliés');
+  assert.equal(nodeEdit(src, 'link', 4, undefined, { line: 4 }), null, 'vers soi-même');
+  assert.equal(nodeEdit(src, 'link', 4, undefined, { line: 5 }), null, 'cible sans nœud');
+  assert.equal(nodeEdit(src, 'move', 4, undefined, { line: 3 }), null, 'déplacement sans position');
+  // une cible copiée avec son id en reçoit un nouveau
+  const copy = apply([...one, one[4]], 'link', 6, undefined, { line: 7 });
+  assert.match(copy[7], /"id": "ecran-d-accueil-2"/);
+  assert.match(copy[6], /"links": \["ecran-d-accueil","ecran-d-accueil-2"\]/);
+  assert.equal(apply(one, 'style', 6, '{"links":null}')[6], src[6]);
+  assert.equal(nodeEdit(one, 'style', 6, '{"links":["a b"]}'), null);
+});
+
+test('relations : flèches dans les 4 layouts, branche repliée, cible absente', () => {
+  const root = parse('# R\n## A\n### A1 <!-- {"links": ["b1", "perdu"]} -->\n## B\n### B1 <!-- {"id": "b1"} -->\n').root;
+  for (const layout of LAYOUTS) {
+    const { window, svg } = makeDom();
+    const view = window.createMindmapRenderer(layout, '#mindmap');
+    view.setData(root, {});
+    const arrows = () => [...svg.querySelectorAll('.mm-relation')];
+    assert.equal(arrows().length, 1, layout + ' : cible absente ignorée');
+    assert.equal(arrows()[0].getAttribute('opacity'), '0.9');
+    assert.ok(!/NaN|Infinity/.test(arrows()[0].innerHTML), layout);
+    assert.ok(window.mindmapExport.svg('#mindmap').svg.includes('mm-relation'), 'exportées');
+    if (layout !== 'fishbone') {
+      view.expandToLevel(1);
+      assert.equal(arrows()[0].getAttribute('opacity'), '0.45', layout + ' : vers les ancêtres visibles');
+      view.expandToLevel(3);
+      assert.equal(arrows().length, 1, layout + ' : pas de doublon après nouveau rendu');
+    }
+    view.destroy();
+  }
+});
+
+test('menu : relier au clic, retirer, échéance et étiquettes', () => {
+  const { window, svg } = makeDom();
+  const map = window.createMindmapRenderer('map', '#mindmap');
+  map.setData(parse('# R\n## A <!-- {"links": ["b"]} -->\n### Z\n## B <!-- {"id": "b"} -->\n## C #x\n').root, {});
+  const calls = [];
+  window.mindmapNavigation.attachActions('#mindmap', (...args) => calls.push(args));
+  const doc = window.document;
+  const node = (label) => [...svg.querySelectorAll('text')].find((t) => t.textContent === label);
+  const open = (label) => node(label).dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+  const item = (label) => [...doc.querySelectorAll('.mm-menu button')].find((b) => b.textContent === label);
+  const field = (label) => doc.querySelector('.mm-menu input[aria-label="' + label + '"]');
+
+  open('C');
+  item('Relier à un autre nœud…').click();
+  assert.ok(doc.querySelector('.mm-link-hint').textContent.includes('« C »'));
+  clickOn(window, svg, 'A');
+  assert.deepEqual(calls.pop(), ['link', 4, 1]);
+  assert.ok(node('Z'), 'le clic sur la cible ne la replie pas');
+  assert.equal(doc.querySelector('.mm-link-hint'), null);
+
+  open('C');
+  item('Relier à un autre nœud…').click();
+  doc.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  clickOn(window, svg, 'A');
+  assert.equal(calls.length, 0, 'Échap annule');
+  clickOn(window, svg, 'A');
+
+  open('A');
+  item('Retirer la relation → B').click();
+  assert.deepEqual(calls.pop(), ['style', 1, '{"links":null}']);
+  open('B');
+  item('Retirer la relation ← A').click();
+  assert.deepEqual(calls.pop(), ['style', 1, '{"links":null}'], 'modifie la source');
+
+  open('C');
+  field('Échéance').value = '2027-01-15';
+  item('Appliquer l’échéance').click();
+  assert.deepEqual(calls.pop(), ['style', 4, '{"due":"2027-01-15"}']);
+  open('C');
+  assert.equal(field('Étiquettes').value, '#x');
+  field('Étiquettes').value = 'x';
+  item('Appliquer les étiquettes').click();
+  assert.equal(calls.length, 0, 'format refusé, menu ouvert');
+  field('Étiquettes').value = '#x, @marie';
+  item('Appliquer les étiquettes').click();
+  assert.deepEqual(calls.pop(), ['tags', 4, '#x @marie']);
+  map.destroy();
+});
+
+test('page : filtre d\'étiquettes construit depuis le document', () => {
+  const dom = new JSDOM(renderHtml(parse('# R\n## A #bug\n## B @marie\n')), {
+    runScripts: 'dangerously', pretendToBeVisual: true,
+    beforeParse(window) {
+      window.SVGElement.prototype.getBBox = () => ({ x: 0, y: 0, width: 400, height: 300 });
+      window.HTMLCanvasElement.prototype.getContext = () => ({ measureText: (t) => ({ width: t.length * 7 }) });
+      Object.defineProperty(window.SVGElement.prototype, 'width', { value: { baseVal: { value: 800 } } });
+      Object.defineProperty(window.SVGElement.prototype, 'height', { value: { baseVal: { value: 600 } } });
+    },
+  });
+  const doc = dom.window.document;
+  const boxes = [...doc.querySelectorAll('#mm-filter-tags input')];
+  assert.deepEqual(boxes.map((b) => b.value).sort(), ['#bug', '@marie']);
+  boxes.find((b) => b.value === '#bug').click();
+  let t = textsOf(doc.querySelector('#mindmap'));
+  assert.ok(t.includes('A') && !t.includes('B'));
+  doc.getElementById('mm-filter-clear').click();
+  t = textsOf(doc.querySelector('#mindmap'));
+  assert.ok(t.includes('A') && t.includes('B'));
+  assert.equal(doc.querySelectorAll('#mm-filter-tags input:checked').length, 0);
+  dom.window.close();
+});
+
+test('copie de branche : niveaux, séparation, identifiants, relation', () => {
+  const run = (src, line, text, target, position) => {
+    const lines = src.split('\n');
+    const e = nodeEdit(lines, 'copyBranch', line, text, { line: target, position });
+    if (!e) return null;
+    lines.splice(e.start, e.end - e.start, ...e.insert);
+    return lines.join('\n');
+  };
+  const src = '# R\n## Backlog\n## S1\n### US #bug <!-- {"cost": 3} -->\nnote\n- [x] T\n';
+  assert.equal(run(src, 3, 'copy', 1, 'child'),
+    '# R\n## Backlog\n### US #bug <!-- {"cost": 3} -->\nnote\n- [x] T\n## S1\n### US #bug <!-- {"cost": 3} -->\nnote\n- [x] T\n');
+  assert.equal(run(src, 3, 'copy', 1, 'before').split('\n')[1], '## US #bug <!-- {"cost": 3} -->', 'niveau réajusté');
+  assert.equal(run(src, 3, 'copy', 2, 'child').match(/US/g).length, 2, 'dans le même parent');
+
+  // reliée : la copie pointe vers l'original, avant ou après lui
+  const up = run(src, 3, 'link', 1, 'child').split('\n');
+  assert.equal(up[2], '### US #bug <!-- {"cost": 3, "links": ["us"]} -->');
+  assert.equal(up[6], '### US #bug <!-- {"cost": 3, "id": "us"} -->');
+  assert.equal(up.length, 10);
+  const down = run('---\nmindmap:\n  layout: map\n---\n# R\n## A\ntxt\n## B\nfin', 5, 'link', 7, 'after');
+  assert.equal(down, '---\nmindmap:\n  layout: map\n---\n# R\n## A <!-- {"id": "a"} -->\ntxt\n## B\nfin\n## A <!-- {"links": ["a"]} -->\ntxt');
+
+  // lignes vides de séparation conservées
+  assert.equal(run('# R\n\n## A\n\n## B\n', 2, 'copy', 4, 'after'), '# R\n\n## A\n\n## B\n\n## A\n');
+  assert.equal(run('# R\n\n## A\n\n## B\n', 4, 'copy', 2, 'before'), '# R\n\n## B\n\n## A\n\n## B\n');
+
+  // identifiants : jamais en double, relations internes refaites
+  const ids = run('# R\n## A <!-- {"id": "a"} -->\n### X <!-- {"links": ["y", "z"]} -->\n### Y <!-- {"id": "y"} -->\n## Z <!-- {"id": "z", "links": ["a"]} -->', 1, 'copy', 4, 'after').split('\n');
+  assert.deepEqual(ids.slice(5), ['## A', '### X <!-- {"links": ["y-2","z"]} -->', '### Y <!-- {"id": "y-2"} -->']);
+  assert.equal(ids[1], '## A <!-- {"id": "a"} -->', 'original intact');
+
+  assert.equal(run(src, 0, 'copy', 1, 'child'), null, 'racine');
+  assert.equal(run(src, 2, 'copy', 3, 'child'), null, 'dans sa propre branche');
+  assert.equal(run(src, 3, 'copy', 0, 'after'), null, 'frère de la racine');
+});
+
+test('glisser avec Alt : copie, Alt+Maj : copie reliée', () => {
+  const { window, svg } = makeDom();
+  const map = window.createMindmapRenderer('map', '#mindmap');
+  map.setData(parse('# R\n## A\n## B\n').root, {});
+  const moves = [];
+  window.mindmapNavigation.attachMoving('#mindmap', (...args) => moves.push(args));
+  const doc = window.document;
+  const textOf = (label) => [...svg.querySelectorAll('text')].find((n) => n.textContent === label);
+  const mouse = (type, label, x, keys) => textOf(label).dispatchEvent(
+    new window.MouseEvent(type, { bubbles: true, view: window, button: 0, clientX: x, clientY: x, ...keys }));
+  const ghost = () => doc.querySelector('.mm-drag-ghost').textContent;
+  const drag = (keys, drop = keys) => {
+    mouse('mousedown', 'A', 300, keys);
+    mouse('mousemove', 'B', 0, keys);
+    const text = ghost();
+    assert.equal(!!svg.querySelector('.mm-dragging'), !keys.altKey, 'original estompé seulement si déplacé');
+    mouse('mouseup', 'B', 0, drop);
+    assert.equal(svg.querySelector('.mm-dragging'), null);
+    return text;
+  };
+  assert.equal(drag({}), 'A  →  enfant de « B »');
+  assert.equal(drag({ altKey: true }), 'Copier : A  →  enfant de « B »');
+  assert.equal(drag({ altKey: true, shiftKey: true }), 'Copier et relier : A  →  enfant de « B »');
+  drag({ altKey: true }, {}); // Alt relâché avant le dépôt
+  assert.deepEqual(moves.map((m) => m[3]), [null, 'copy', 'link', null]);
+
+  // Alt pressé sans bouger la souris : l'étiquette suit, pas de barre de menus
+  mouse('mousedown', 'A', 300, {});
+  mouse('mousemove', 'B', 0, {});
+  const alt = new window.KeyboardEvent('keydown', { key: 'Alt', altKey: true, bubbles: true, cancelable: true });
+  doc.dispatchEvent(alt);
+  assert.ok(alt.defaultPrevented && ghost().startsWith('Copier : '));
+  doc.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  assert.equal(doc.querySelector('.mm-drag-ghost'), null);
+  assert.equal(moves.length, 4, 'Échap annule');
+  map.destroy();
 });

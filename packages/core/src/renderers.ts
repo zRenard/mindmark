@@ -24,9 +24,41 @@ export const RENDERERS_JS: string = String.raw`
     return (div.textContent || '').trim();
   }
 
+  // Échéance du nœud : null, 'done' (terminé), 'overdue', 'week' (d'ici
+  // 7 jours, aujourd'hui compris) ou 'later'. Dates ISO en heure locale.
+  function dueState(node) {
+    var p = node.payload || {};
+    var due = p.style && p.style.due;
+    if (!due) return null;
+    if (p.progress ? p.progress.value === 100 : /^\[[xX]\]/.test(stripHtml(node.content))) return 'done';
+    function iso(days) {
+      var d = new Date();
+      d = new Date(d.getFullYear(), d.getMonth(), d.getDate() + days);
+      return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    }
+    return due < iso(0) ? 'overdue' : due <= iso(7) ? 'week' : 'later';
+  }
+  window.mindmapDueState = dueState; // filtre d'échéance (view-state)
+  var DUE_COLORS = { overdue: '#b91c1c', week: '#b45309', later: '#475569', done: '#475569' };
+  var DUE_TEXT = { overdue: 'en retard', week: 'dans les 7 jours', later: '', done: 'terminé' };
+  function dueLabel(due) { return due.split('-').reverse().join('/'); }
+
+  // Même couleur pour une étiquette partout dans la carte
+  var TAG_COLORS = ['#0f766e', '#6d28d9', '#be185d', '#1d4ed8', '#3f6212', '#9a3412'];
+  function tagColor(tag) {
+    var h = 0;
+    for (var i = 0; i < tag.length; i++) h = (h * 31 + tag.charCodeAt(i)) >>> 0;
+    return TAG_COLORS[h % TAG_COLORS.length];
+  }
+
   function displayLabel(node) {
     var progress = node.payload && node.payload.progress;
-    return stripHtml(node.content).replace(/^\[([ xX])\]\s*/, function (_, checked) {
+    var text = stripHtml(node.content);
+    // les étiquettes de fin de titre sont affichées en badges
+    ((node.payload && node.payload.tailTags) || []).slice().reverse().forEach(function (tag) {
+      if (text.endsWith(tag)) text = text.slice(0, -tag.length).trimEnd();
+    });
+    return text.replace(/^\[([ xX])\]\s*/, function (_, checked) {
       var value = progress ? progress.value : checked.toLowerCase() === 'x' ? 100 : 0;
       return (value === 100 ? '☑' : value === 0 ? '☐' : '◩') + ' ';
     });
@@ -43,8 +75,21 @@ export const RENDERERS_JS: string = String.raw`
       parts.push(progressIcon + ' ' + progress.value + ' %');
     }
     if (cost && cost.value !== null) parts.push('¤ ' + String(cost.value).replace('.', ','));
-    var priority = style && style.priority;
-    return parts.length || priority ? { text: parts.join('   '), priority: priority } : null;
+    var badges = [];
+    function badge(cls, text, fill, width) {
+      badges.push({ cls: cls, text: text, fill: fill, width: width || Math.ceil(textWidth(text, '600 11px sans-serif')) + 12 });
+    }
+    if (style && style.priority) {
+      badge('mm-priority', '⚑ ' + style.priority, PRIORITY_COLORS[style.priority - 1], PRIORITY_W);
+    }
+    if (style && style.due) {
+      var state = dueState(node);
+      badge('mm-due mm-due-' + state, '⏲ ' + dueLabel(style.due), DUE_COLORS[state]);
+    }
+    ((node.payload && node.payload.tailTags) || []).forEach(function (tag) { badge('mm-tag', tag, tagColor(tag)); });
+    if (!parts.length && !badges.length) return null;
+    var width = badges.reduce(function (sum, b) { return sum + b.width + 4; }, 0);
+    return { text: parts.join('   '), badges: badges, badgesWidth: width };
   }
 
   function accessibleLabel(node) {
@@ -54,6 +99,10 @@ export const RENDERERS_JS: string = String.raw`
     var cost = node.payload && node.payload.cost;
     if (progress) label += ', progression ' + progress.value + ' %';
     if (style && style.priority) label += ', priorité ' + style.priority;
+    if (style && style.due) {
+      var due = DUE_TEXT[dueState(node)];
+      label += ', échéance ' + dueLabel(style.due) + (due ? ' (' + due + ')' : '');
+    }
     if (cost && cost.value !== null) label += ', coût ' + String(cost.value).replace('.', ',');
     return label;
   }
@@ -75,7 +124,7 @@ export const RENDERERS_JS: string = String.raw`
 
   function nodeWidth(label, metadata, font) {
     var metaWidth = metadata ? textWidth(metadata.text, META_FONT) +
-      (metadata.priority ? PRIORITY_W + (metadata.text ? 6 : 0) : 0) : 0;
+      (metadata.badges.length ? metadata.badgesWidth + (metadata.text ? 2 : -4) : 0) : 0;
     return Math.ceil(Math.max(textWidth(label, font), metaWidth)) + 2 * PAD_X;
   }
   function nodeHeight(base, metadata) { return base + (metadata ? META_H : 0); }
@@ -87,24 +136,26 @@ export const RENDERERS_JS: string = String.raw`
       .attr('x', x + 3).attr('y', y + 1)
       .attr('width', width - 6).attr('height', META_H - 4)
       .attr('rx', 5).attr('fill', lighter);
-    if (metadata.priority) {
-      var badge = group.append('g').attr('class', 'mm-priority')
+    var left = x + 5;
+    metadata.badges.forEach(function (b) {
+      var badge = group.append('g').attr('class', b.cls)
         .attr('aria-hidden', 'true').attr('pointer-events', 'none');
       badge.append('rect')
-        .attr('x', x + 5).attr('y', y + 3)
-        .attr('width', PRIORITY_W).attr('height', META_H - 8)
-        .attr('rx', 6).attr('fill', PRIORITY_COLORS[metadata.priority - 1]);
+        .attr('x', left).attr('y', y + 3)
+        .attr('width', b.width).attr('height', META_H - 8)
+        .attr('rx', 6).attr('fill', b.fill);
       badge.append('text')
-        .attr('x', x + 5 + PRIORITY_W / 2).attr('y', y + (META_H - 2) / 2)
+        .attr('x', left + b.width / 2).attr('y', y + (META_H - 2) / 2)
         .attr('dy', '0.33em').attr('text-anchor', 'middle')
         .attr('font-family', 'sans-serif').attr('font-size', 11)
         .attr('font-weight', 600).attr('fill', '#ffffff')
-        .text('⚑ ' + metadata.priority);
-    }
+        .text(b.text);
+      left += b.width + 4;
+    });
     if (metadata.text) {
       group.append('text')
         .attr('class', 'mm-metadata')
-        .attr('x', x + width / 2 + (metadata.priority ? (PRIORITY_W + 4) / 2 : 0))
+        .attr('x', x + width / 2 + metadata.badgesWidth / 2)
         .attr('y', y + (META_H - 2) / 2)
         .attr('dy', '0.33em').attr('text-anchor', 'middle')
         .attr('font-family', 'sans-serif').attr('font-size', 11)
@@ -333,10 +384,21 @@ export const RENDERERS_JS: string = String.raw`
   // Le second clic est capté sur le svg entier (il peut tomber sur une
   // feuille, la racine ou le fond une fois la disposition recalculée).
   var FOLD_DELAY = 250;
+  // Ctrl/Cmd + clic sur un bouton +/− : déplie toute la branche (ailleurs
+  // sur le nœud, Ctrl + clic mène au titre : voir mindmapNavigation.attach)
+  function isBranchClick(e) {
+    return !!(e && (e.ctrlKey || e.metaKey) && e.target && e.target.closest && e.target.closest('.mm-fold'));
+  }
   function foldClicker(svg) {
     var pending = null; // pliage en attente
     var done = null;    // dernier pliage appliqué : { apply, time }
     svg.on('click.foldcancel', function (e) {
+      if (isBranchClick(e)) {
+        // remplace le pliage d'un clic simple qui précède, sans l'annuler
+        if (pending) { clearTimeout(pending); pending = null; }
+        done = null;
+        return;
+      }
       if (e.detail < 2) return;
       if (pending) { clearTimeout(pending); pending = null; return; }
       if (done && Date.now() - done.time < 1000) {
@@ -489,6 +551,15 @@ export const RENDERERS_JS: string = String.raw`
         if (changed) rerender();
         return changed;
       },
+      // déplie le nœud et tous ses descendants
+      expandBranch: function (key) {
+        var idx = getIndex();
+        delete folded[key];
+        Object.keys(idx).forEach(function (line) {
+          if (idx[line].ancestors.indexOf(key) >= 0) delete folded[idx[line].key];
+        });
+        rerender();
+      },
       // plie/déplie le nœud (pas la racine, pas une feuille)
       toggleFold: function (line) {
         var it = getIndex()[line];
@@ -559,6 +630,7 @@ export const RENDERERS_JS: string = String.raw`
       }
       function toggle(e, d) {
         if (!hasKids(d) || d.depth === 0) return;
+        if (isBranchClick(e)) { fc.expandBranch(d.key); return; }
         onFoldClick(e, function () {
           if (folded[d.key]) delete folded[d.key];
           else folded[d.key] = true;
@@ -687,6 +759,7 @@ export const RENDERERS_JS: string = String.raw`
       // branche continue, selon la direction choisie)
       var btn = node.filter(function (d) { return hasKids(d) && d.depth !== 0; })
         .append('g')
+        .attr('class', 'mm-fold')
         .attr('transform', function (d) {
           if (horizontal) return 'translate(' + (direction === 'right' ? d.w + 9 : -9) + ',0)';
           return 'translate(0,' + (direction === 'down' ? d.h + 9 : -9) + ')';
@@ -771,6 +844,7 @@ export const RENDERERS_JS: string = String.raw`
       }
       function toggle(e, d) {
         if (!hasKids(d)) return;
+        if (isBranchClick(e)) { fc.expandBranch(d.key); return; }
         onFoldClick(e, function () {
           if (folded[d.key]) delete folded[d.key];
           else folded[d.key] = true;
@@ -873,6 +947,7 @@ export const RENDERERS_JS: string = String.raw`
       // à 360°, contrairement à tree/map qui ne poussent que d'un côté)
       var btn = node.filter(function (d) { return hasKids(d); })
         .append('g')
+        .attr('class', 'mm-fold')
         .attr('transform', function (d) { return 'translate(' + (d.w / 2 + 9) + ',0)'; });
       btn.append('circle')
         .attr('r', 7)
@@ -955,6 +1030,7 @@ export const RENDERERS_JS: string = String.raw`
       }
       function toggle(e, d) {
         if (!hasKids(d) || d.depth === 0) return;
+        if (isBranchClick(e)) { fc.expandBranch(d.key); return; }
         onFoldClick(e, function () {
           if (folded[d.key]) delete folded[d.key];
           else folded[d.key] = true;
@@ -1088,6 +1164,7 @@ export const RENDERERS_JS: string = String.raw`
       // bouton +/− au bord extérieur des nœuds pliables
       var btn = node.filter(function (d) { return hasKids(d) && d.depth !== 0; })
         .append('g')
+        .attr('class', 'mm-fold')
         .attr('transform', function (d) {
           return 'translate(' + (d.side === 1 ? d.w + 9 : -9) + ',0)';
         });
@@ -1493,10 +1570,146 @@ export const RENDERERS_JS: string = String.raw`
     return idx;
   }
 
+  // Boîte d'un nœud dans le repère de la carte (attributs posés par les
+  // renderers : fonctionne aussi avant toute mise en page)
+  function nodeBox(el) {
+    var rect = el.querySelector('rect');
+    var t = /translate\(([^,)]+),([^)]+)\)/.exec(el.getAttribute('transform') || '');
+    var w = +rect.getAttribute('width'), h = +rect.getAttribute('height');
+    return {
+      x: +rect.getAttribute('x') + (t ? +t[1] : 0) + w / 2,
+      y: +rect.getAttribute('y') + (t ? +t[2] : 0) + h / 2, w: w, h: h,
+    };
+  }
+  // Point du bord de la boîte en allant de son centre vers p
+  function boxEdge(box, p) {
+    var dx = p.x - box.x, dy = p.y - box.y;
+    var k = Math.min(dx ? box.w / 2 / Math.abs(dx) : Infinity, dy ? box.h / 2 / Math.abs(dy) : Infinity, 1);
+    return { x: box.x + dx * k, y: box.y + dy * k };
+  }
+
+  // Relations (attributs links -> id) : flèches par-dessus la carte, dans
+  // toutes les dispositions. Une extrémité cachée (branche repliée) est
+  // remplacée par son plus proche ancêtre visible, en trait plus léger ;
+  // une cible absente ou filtrée est ignorée.
+  function relationTargets() {
+    var byId = {};
+    Object.keys(view.index).forEach(function (line) {
+      var id = styleOf(view.index[line].node).id;
+      if (id && !byId[id]) byId[id] = view.index[line].node;
+    });
+    return byId;
+  }
+  function drawRelations() {
+    var layer = view.svg.querySelector('g');
+    var sources = Object.keys(view.index).filter(function (line) { return styleOf(view.index[line].node).links; });
+    if (!layer || !sources.length) return;
+    var byId = relationTargets(), shown = {};
+    layer.querySelectorAll('g').forEach(function (el) {
+      var l = nodeLines(el.__data__);
+      if (l && !shown[l[0]] && el.querySelector('rect')) shown[l[0]] = el;
+    });
+    function visible(node) {
+      while (node) {
+        var el = shown[lineOf(node)];
+        if (el) return el;
+        var entry = view.index[lineOf(node)];
+        node = entry && entry.parent;
+      }
+      return null;
+    }
+    var group = d3.select(layer).append('g').attr('class', 'mm-relations').attr('pointer-events', 'none');
+    sources.forEach(function (line) {
+      var node = view.index[line].node;
+      styleOf(node).links.forEach(function (id) {
+        var target = byId[id];
+        var from = visible(node), to = target && visible(target);
+        if (!from || !to || from === to) return;
+        var exact = from === shown[line] && to === shown[lineOf(target)];
+        var a = nodeBox(from), b = nodeBox(to);
+        // courbe : point de contrôle décalé sur le côté du segment
+        var dx = b.x - a.x, dy = b.y - a.y;
+        var c = { x: (a.x + b.x) / 2 - dy * 0.25, y: (a.y + b.y) / 2 + dx * 0.25 };
+        var p = boxEdge(a, c), q = boxEdge(b, c);
+        // voisins presque collés : la courbe contourne les boîtes par le côté
+        // (à droite s'ils sont empilés, en dessous s'ils sont côte à côte)
+        var gapX = Math.abs(dx) - (a.w + b.w) / 2, gapY = Math.abs(dy) - (a.h + b.h) / 2;
+        if (gapX < 0 && gapY < 40) {
+          var sy = dy < 0 ? -1 : 1;
+          p = { x: a.x + a.w / 2, y: a.y + sy * a.h * 0.35 };
+          q = { x: b.x + b.w / 2, y: b.y - sy * b.h * 0.35 };
+          c = { x: Math.max(p.x, q.x) + 50, y: (p.y + q.y) / 2 };
+        } else if (gapY < 0 && gapX < 40) {
+          var sx = dx < 0 ? -1 : 1;
+          p = { x: a.x + sx * a.w * 0.35, y: a.y + a.h / 2 };
+          q = { x: b.x - sx * b.w * 0.35, y: b.y + b.h / 2 };
+          c = { x: (p.x + q.x) / 2, y: Math.max(p.y, q.y) + 50 };
+        }
+        var angle = Math.atan2(q.y - c.y, q.x - c.x);
+        function wing(side) {
+          return (q.x - 10 * Math.cos(angle + side * 0.45)) + ' ' + (q.y - 10 * Math.sin(angle + side * 0.45));
+        }
+        var arrow = group.append('g').attr('class', 'mm-relation').attr('opacity', exact ? 0.9 : 0.45);
+        arrow.append('path')
+          .attr('d', 'M ' + p.x + ' ' + p.y + ' Q ' + c.x + ' ' + c.y + ' ' + q.x + ' ' + q.y)
+          .attr('fill', 'none').attr('stroke', '#e8590c').attr('stroke-width', 2)
+          .attr('stroke-dasharray', '7 4');
+        arrow.append('path')
+          .attr('d', 'M ' + q.x + ' ' + q.y + ' L ' + wing(1) + ' L ' + wing(-1) + ' Z')
+          .attr('fill', '#e8590c');
+      });
+    });
+  }
+
+  // « Relier à un autre nœud » : le prochain nœud cliqué est la cible.
+  // Écoute en capture sur le document, avant pliage, sélection et glisser.
+  var stopLinking = null;
+  function startLinking(svgEl, line, onAction) {
+    if (stopLinking) stopLinking();
+    var source = view.index[line];
+    if (!source) return;
+    var hint = document.createElement('div');
+    hint.className = 'mm-link-hint';
+    hint.setAttribute('role', 'status');
+    hint.textContent = 'Cliquez sur le nœud à relier à « ' + displayLabel(source.node) + ' » (Échap : annuler)';
+    document.body.appendChild(hint);
+    svgEl.classList.add('mm-linking');
+    function hitOf(e) { return svgEl.contains(e.target) ? findNode(e.target) : null; }
+    function onDown(e) { if (hitOf(e)) e.stopPropagation(); }
+    function onClick(e) {
+      var hit = hitOf(e);
+      if (!hit) return;
+      e.stopPropagation();
+      e.preventDefault();
+      stopLinking();
+      // le document a pu changer entre-temps : la ligne doit être le même nœud
+      var now = view.index[line];
+      if (!now || now.node.content !== source.node.content || hit.lines[0] === line) return;
+      onAction('link', line, hit.lines[0]);
+    }
+    function onKey(e) {
+      if (e.key !== 'Escape') return;
+      e.stopPropagation();
+      stopLinking();
+    }
+    document.addEventListener('mousedown', onDown, true);
+    document.addEventListener('click', onClick, true);
+    document.addEventListener('keydown', onKey, true);
+    stopLinking = function () {
+      document.removeEventListener('mousedown', onDown, true);
+      document.removeEventListener('click', onClick, true);
+      document.removeEventListener('keydown', onKey, true);
+      svgEl.classList.remove('mm-linking');
+      hint.remove();
+      stopLinking = null;
+    };
+  }
+
   function notifyRendered(svgNode, root) {
     view.svg = svgNode;
     view.root = root;
     view.index = rawIndex(root);
+    drawRelations();
     afterRender.forEach(function (f) { f(); });
   }
 
@@ -1649,6 +1862,7 @@ export const RENDERERS_JS: string = String.raw`
     ['← ↑ → ↓', 'passer au nœud voisin'],
     ['Début', 'revenir à la racine'],
     ['Espace', 'plier / déplier la branche'],
+    ['Ctrl+clic sur +', 'déplier toute la branche'],
     ['1  2  3', 'déplier jusqu’au niveau 1, 2 ou 3 et recentrer'],
     ['Ctrl+F ou /', 'rechercher (Entrée : suivant, Maj+Entrée : précédent)'],
     ['M', 'métriques de la carte (ou du nœud sélectionné)'],
@@ -1659,6 +1873,7 @@ export const RENDERERS_JS: string = String.raw`
     ['Entrée', 'ajouter un nœud frère'],
     ['F2', 'renommer'],
     ['Suppr', 'supprimer la branche'],
+    ['Alt+glisser', 'copier la branche (Alt+Maj : et la relier à l’original)'],
   ];
   function closeHelp() {
     var open = document.querySelector('.mm-help');
@@ -2088,6 +2303,7 @@ export const RENDERERS_JS: string = String.raw`
     attach: function (selector, onReveal) {
       document.querySelector(selector).addEventListener('click', function (e) {
         if (!e.ctrlKey && !e.metaKey) return;
+        if (isBranchClick(e)) return; // bouton +/− : déplie toute la branche
         var hit = findNode(e.target);
         if (hit) {
           e.stopPropagation();
@@ -2161,6 +2377,27 @@ export const RENDERERS_JS: string = String.raw`
             : ['Replier à l\'ouverture', 'style', '{"fold":true}']);
         }
 
+        // relations : en ajouter une, retirer celles qui partent ou arrivent
+        if (n.payload && n.payload.tag !== 'pre') {
+          items.push(['Relier à un autre nœud…', 'startLink']);
+          var targets = relationTargets();
+          (style.links || []).forEach(function (id) {
+            items.push(['Retirer la relation → ' + (targets[id] ? displayLabel(targets[id]) : id), 'style',
+              unlinkPatch(style.links, id)]);
+          });
+          if (style.id && lineOf(targets[style.id]) === hit.lines[0]) {
+            Object.keys(view.index).forEach(function (line) {
+              var other = view.index[line].node, links = styleOf(other).links;
+              if (!links || links.indexOf(style.id) < 0) return;
+              items.push(['Retirer la relation ← ' + displayLabel(other), 'style', unlinkPatch(links, style.id), +line]);
+            });
+          }
+        }
+        function unlinkPatch(links, id) {
+          var rest = links.filter(function (l) { return l !== id; });
+          return JSON.stringify({ links: rest.length ? rest : null });
+        }
+
         var menu = document.createElement('div');
         menu.className = 'mm-menu';
         items.forEach(function (it) {
@@ -2175,8 +2412,9 @@ export const RENDERERS_JS: string = String.raw`
               openRename({ el: el, lines: hit.lines, datum: el.__data__ || hit.datum }, renameHandler);
               return;
             }
+            if (it[1] === 'startLink') { startLinking(svgEl, hit.lines[0], onAction); return; }
             if (it[1] === 'addChild' || it[1] === 'addSibling') expectNewNode(it[1], hit.lines[0]);
-            onAction(it[1], hit.lines[0], it[2]);
+            onAction(it[1], it[3] != null ? it[3] : hit.lines[0], it[2]);
           });
           menu.appendChild(b);
         });
@@ -2281,6 +2519,51 @@ export const RENDERERS_JS: string = String.raw`
           costInput.addEventListener('input', function () { costInput.setCustomValidity(''); });
           metadata.appendChild(saveCost);
           menu.appendChild(metadata);
+
+          // échéance et étiquettes : un champ et son bouton (Entrée aussi)
+          var planning = document.createElement('div');
+          planning.className = 'mm-progress-control mm-metadata-control mm-planning-control';
+          var field = function (title, type, value, buttonText, apply) {
+            var label = document.createElement('label');
+            label.textContent = title;
+            var input = document.createElement('input');
+            input.type = type;
+            input.value = value;
+            input.setAttribute('aria-label', title);
+            label.appendChild(input);
+            var button = document.createElement('button');
+            button.type = 'button';
+            button.textContent = buttonText;
+            var submit = function () {
+              var error = apply(input);
+              input.setCustomValidity(error || '');
+              if (error) input.reportValidity();
+              else closeMenu();
+            };
+            button.addEventListener('click', submit);
+            input.addEventListener('input', function () { input.setCustomValidity(''); });
+            input.addEventListener('keydown', function (ke) {
+              if (ke.key === 'Enter') { ke.preventDefault(); submit(); }
+            });
+            planning.appendChild(label);
+            planning.appendChild(button);
+            return input;
+          };
+          field('Échéance', 'date', style.due || '', 'Appliquer l’échéance', function (input) {
+            if (input.validity.badInput) return 'Date incomplète.';
+            if (input.value !== (style.due || '')) {
+              onAction('style', hit.lines[0], JSON.stringify({ due: input.value || null }));
+            }
+          }).max = '9999-12-31';
+          var tail = (n.payload.tailTags || []).join(' ');
+          field('Étiquettes', 'text', tail, 'Appliquer les étiquettes', function (input) {
+            var tags = input.value.split(/[\s,]+/).filter(Boolean);
+            if (!tags.every(function (t) { return /^[#@]\p{L}[\p{L}\p{N}_-]*(?:\.[\p{L}\p{N}_-]+)*$/u.test(t); })) {
+              return 'Format : #sujet ou @personne, séparés par des espaces.';
+            }
+            if (tags.join(' ') !== tail) onAction('tags', hit.lines[0], tags.join(' '));
+          }).placeholder = '#bug @marie';
+          menu.appendChild(planning);
         }
 
         // couleur du nœud (héritée par sa branche) : pastilles + défaut
@@ -2324,6 +2607,8 @@ export const RENDERERS_JS: string = String.raw`
     // (data-sibling-axis du svg, posé par le renderer ; vertical par défaut) :
     // premier quart -> 'before', dernier quart -> 'after', sinon 'child'.
     // La racine ne se déplace pas et n'accepte que des enfants.
+    // 4e argument de onMove : 'copy' si Alt est tenu au moment du dépôt,
+    // 'link' avec Alt+Maj (copie reliée à l'original), sinon null.
     attachMoving: function (selector, onMove) {
       var svgEl = document.querySelector(selector);
       var THRESHOLD = 5; // px avant qu'un appui devienne un glisser
@@ -2351,18 +2636,25 @@ export const RENDERERS_JS: string = String.raw`
         e.stopPropagation();
 
         var x0 = e.clientX, y0 = e.clientY;
-        var dragging = false, ghost = null, drop = null;
+        var dragging = false, ghost = null, drop = null, mode = null;
         var srcG = src.el.closest ? src.el.closest('g') : src.el;
 
         function clearDrop() {
           if (drop && drop.g) drop.g.classList.remove('mm-drop-target');
           drop = null;
         }
+        function setMode(ev) {
+          mode = ev.altKey ? (ev.shiftKey ? 'link' : 'copy') : null;
+          if (!dragging) return;
+          // l'original n'est estompé que s'il va partir
+          if (srcG) srcG.classList.toggle('mm-dragging', !mode);
+          ghost.textContent = (mode === 'link' ? 'Copier et relier : ' : mode ? 'Copier : ' : '') +
+            labelOf(src.datum) + (drop ? '  →  ' + drop.hint : '');
+        }
         function onMoveEvt(me) {
           if (!dragging) {
             if (Math.abs(me.clientX - x0) + Math.abs(me.clientY - y0) < THRESHOLD) return;
             dragging = true;
-            if (srcG) srcG.classList.add('mm-dragging');
             ghost = document.createElement('div');
             ghost.className = 'mm-drag-ghost';
             document.body.appendChild(ghost);
@@ -2372,7 +2664,6 @@ export const RENDERERS_JS: string = String.raw`
 
           clearDrop();
           var hit = findNode(me.target);
-          var label = labelOf(src.datum);
           if (hit) {
             var tNode = rawOf(hit.datum);
             if (!contains(srcNode, tNode)) {
@@ -2389,23 +2680,26 @@ export const RENDERERS_JS: string = String.raw`
               }
               var tg = hit.el.closest ? hit.el.closest('g') : hit.el;
               if (tg) tg.classList.add('mm-drop-target');
-              drop = { line: hit.lines[0], position: position, g: tg };
-              ghost.textContent = label + '  →  ' + HINTS[position] + ' « ' + labelOf(hit.datum) + ' »';
-              return;
+              drop = {
+                line: hit.lines[0], position: position, g: tg,
+                hint: HINTS[position] + ' « ' + labelOf(hit.datum) + ' »',
+              };
             }
           }
-          ghost.textContent = label;
+          setMode(me);
         }
         function cleanup() {
           document.removeEventListener('mousemove', onMoveEvt, true);
           document.removeEventListener('mouseup', onUp, true);
           document.removeEventListener('keydown', onKey, true);
+          document.removeEventListener('keyup', onKey, true);
           clearDrop();
           if (ghost) ghost.remove();
           if (srcG) srcG.classList.remove('mm-dragging');
         }
-        function onUp() {
+        function onUp(ue) {
           var target = drop;
+          setMode(ue);
           cleanup();
           if (!dragging) return; // simple clic : pliage, double-clic...
           // le clic qui suit un glisser ne doit pas plier/déplier un nœud
@@ -2417,14 +2711,20 @@ export const RENDERERS_JS: string = String.raw`
           };
           svgEl.addEventListener('click', swallow, { capture: true, once: true });
           setTimeout(function () { svgEl.removeEventListener('click', swallow, true); }, 0);
-          if (target) onMove(src.lines[0], target.line, target.position);
+          if (target) onMove(src.lines[0], target.line, target.position, mode);
         }
         function onKey(ke) {
-          if (ke.key === 'Escape') { dragging = false; cleanup(); }
+          if (ke.key === 'Escape') { dragging = false; cleanup(); return; }
+          if (ke.key !== 'Alt' && ke.key !== 'Shift') return;
+          // Alt seul ouvrirait la barre de menus (VS Code, navigateur)
+          ke.preventDefault();
+          ke.stopPropagation();
+          setMode(ke);
         }
         document.addEventListener('mousemove', onMoveEvt, true);
         document.addEventListener('mouseup', onUp, true);
         document.addEventListener('keydown', onKey, true);
+        document.addEventListener('keyup', onKey, true);
       }, true);
     },
 

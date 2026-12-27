@@ -48,7 +48,23 @@ export const VIEW_STATE_JS: string = String.raw`
     }
     var query = normalize((state.keyword || '').trim());
     var checkbox = state.checkbox || 'all';
-    var active = !!query || checkbox !== 'all';
+    var due = state.due || '';
+    // étiquettes : une des personnes choisies ET un des sujets choisis
+    var tagGroups = ['@', '#'].map(function (kind) {
+      return (state.tags || []).filter(function (tag) { return tag[0] === kind; });
+    }).filter(function (group) { return group.length; });
+    var active = !!query || checkbox !== 'all' || !!due || tagGroups.length > 0;
+    function matchesDue(node) {
+      if (!due) return true;
+      var when = window.mindmapDueState(node);
+      return due === 'any' ? !!when : when === due;
+    }
+    function matchesTags(node) {
+      var tags = node.payload.tags || [];
+      return tagGroups.every(function (group) {
+        return group.some(function (tag) { return tags.indexOf(tag) >= 0; });
+      });
+    }
     function prune(node, matchedAncestor) {
       var key = node.payload.viewKey;
       if (focus && !withinFocus[key]) return null;
@@ -57,6 +73,7 @@ export const VIEW_STATE_JS: string = String.raw`
       var progress = node.payload.progress;
       var done = progress && progress.task ? progress.value === 100 : task && task[1].toLowerCase() === 'x';
       var match = (!query || normalize(label + '\n' + (node.payload.notes || '')).includes(query)) &&
+        matchesDue(node) && matchesTags(node) &&
         (checkbox === 'all' || (task && (checkbox === 'done' ? done : !done)));
       var keepDescendants = matchedAncestor || (active && match);
       node.children = node.children.map(function (child) { return prune(child, keepDescendants); }).filter(Boolean);

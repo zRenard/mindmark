@@ -62,7 +62,13 @@ export interface SavedView {
   keyword: string;
   checkbox: 'all' | 'done' | 'todo';
   priorities?: number[];
+  /** Filtre d'échéance ; absent = toutes */
+  due?: DueFilter;
+  /** Étiquettes filtrées (#sujet, @personne) */
+  tags?: string[];
 }
+
+export type DueFilter = 'overdue' | 'week' | 'any';
 
 export function isSavedView(value: unknown): value is SavedView {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -75,7 +81,10 @@ export function isSavedView(value: unknown): value is SavedView {
     (v.checkbox === 'all' || v.checkbox === 'done' || v.checkbox === 'todo') &&
     (v.priorities === undefined || (Array.isArray(v.priorities) &&
       v.priorities.every((p: unknown) => Number.isInteger(p) && typeof p === 'number' && p >= 1 && p <= 5) &&
-      new Set(v.priorities).size === v.priorities.length));
+      new Set(v.priorities).size === v.priorities.length)) &&
+    (v.due === undefined || v.due === 'overdue' || v.due === 'week' || v.due === 'any') &&
+    (v.tags === undefined || (Array.isArray(v.tags) &&
+      v.tags.every((t: unknown) => typeof t === 'string' && ONE_TAG.test(t))));
 }
 
 function readViews(value: unknown): SavedView[] {
@@ -113,6 +122,8 @@ function readViews(value: unknown): SavedView[] {
       keyword: v.keyword === undefined ? '' : v.keyword,
       checkbox: v.checkbox === undefined ? 'all' : v.checkbox,
       ...(v.priorities === undefined ? {} : { priorities: v.priorities }),
+      ...(v.due === undefined ? {} : { due: v.due }),
+      ...(v.tags === undefined ? {} : { tags: v.tags }),
     };
     if (!isSavedView(result)) throw new Error('Mindmark : le frontmatter mindmarkViews est invalide.');
     return result;
@@ -169,6 +180,8 @@ function formatViews(views: SavedView[]): string[] {
     if (view.keyword) lines.push('    keyword: ' + JSON.stringify(view.keyword));
     if (view.checkbox !== 'all') lines.push('    checkbox: ' + view.checkbox);
     if (view.priorities?.length) lines.push('    priorities: ' + JSON.stringify(view.priorities));
+    if (view.due) lines.push('    due: ' + view.due);
+    if (view.tags?.length) lines.push('    tags: ' + JSON.stringify(view.tags));
   }
   return lines;
 }
@@ -192,7 +205,7 @@ export function updateSavedViews(source: string, views: SavedView[]): string {
   readViews(views);
   const parsed = matter(source);
   readViews(parsed.data.mindmarkViews);
-  const allowedKeys = new Set(['name', 'layout', 'direction', 'root', 'folded', 'focus', 'keyword', 'checkbox', 'priorities']);
+  const allowedKeys = new Set(['name', 'layout', 'direction', 'root', 'folded', 'focus', 'keyword', 'checkbox', 'priorities', 'due', 'tags']);
   if (Array.isArray(parsed.data.mindmarkViews) && parsed.data.mindmarkViews.some((view: Record<string, unknown>) =>
     Object.keys(view).some((key) => !allowedKeys.has(key)))) {
     throw new Error('Mindmark : propriétés inconnues dans mindmarkViews.');
@@ -211,7 +224,7 @@ export function updateSavedViews(source: string, views: SavedView[]): string {
     const text = bom + updated.join(eol);
     const result = matter(text);
     const normalized = readViews(result.data.mindmarkViews);
-    const comparable = (v: SavedView) => [v.name, v.layout, v.direction, v.folded, v.focus, v.keyword, v.checkbox, v.priorities ?? []];
+    const comparable = (v: SavedView) => [v.name, v.layout, v.direction, v.folded, v.focus, v.keyword, v.checkbox, v.priorities ?? [], v.due ?? null, v.tags ?? []];
     const { mindmarkViews: _oldViews, ...oldData } = parsed.data;
     const { mindmarkViews: _newViews, ...newData } = result.data;
     if (result.content !== parsed.content ||
@@ -331,6 +344,72 @@ export interface NodeStyle {
   cost?: number;
   costCumulative?: boolean;
   priority?: number;
+  /** Échéance, AAAA-MM-JJ */
+  due?: string;
+  /** Identifiant du nœud, cible de relations */
+  id?: string;
+  /** Relations : identifiants des nœuds vers lesquels tracer une flèche */
+  links?: string[];
+}
+
+const NODE_ID = /^[\p{L}\p{N}_-]{1,64}$/u;
+
+function isIsoDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const d = new Date(value + 'T00:00:00Z');
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === value;
+}
+
+/**
+ * Étiquettes : #sujet ou @personne, précédées d'un espace et commençant par
+ * une lettre (« #12 », « C# », « a@b.fr » et « @types/node » n'en sont pas).
+ */
+const TAG = '[#@]\\p{L}[\\p{L}\\p{N}_-]*(?:\\.[\\p{L}\\p{N}_-]+)*';
+const ONE_TAG = new RegExp('^' + TAG + '$', 'u');
+const ANY_TAG = new RegExp('(?<=^|\\s)' + TAG + '(?=$|[\\s,.;:!?)])', 'gu');
+const LAST_TAG = new RegExp('(?<=^|\\s)' + TAG + '$', 'u');
+
+/** Sépare les étiquettes qui terminent un titre ; il reste toujours un texte */
+function splitTailTags(text: string): { base: string; tail: string[] } {
+  let base = text.trimEnd();
+  const tail: string[] = [];
+  for (let m = LAST_TAG.exec(base); m; m = LAST_TAG.exec(base)) {
+    const rest = base.slice(0, m.index).trimEnd();
+    if (!rest.replace(/^\s*\[[ xX]\]/, '').trim()) break;
+    tail.unshift(m[0]);
+    base = rest;
+  }
+  return { base, tail };
+}
+
+function annotateTags(node: MindmapNode): void {
+  if (node.payload && node.payload.tag !== 'pre') {
+    const text = node.content.replace(/<(code|a)\b[^>]*>[^]*?<\/\1>/g, ' ').replace(/<[^>]*>/g, ' ');
+    const tags = [...new Set(text.match(ANY_TAG) ?? [])];
+    if (tags.length) {
+      node.payload.tags = tags;
+      const { tail } = splitTailTags(node.content);
+      if (tail.length) node.payload.tailTags = tail;
+    }
+  }
+  node.children.forEach(annotateTags);
+}
+
+/**
+ * Remplace les étiquettes qui terminent une ligne de titre ou d'item de
+ * liste (`text` : étiquettes séparées par des espaces, vide pour les
+ * retirer). Le commentaire de fin de ligne est préservé.
+ */
+export function setLineTags(lineText: string, text: string): string | null {
+  const m = /^(\s*(?:#+|[-*+]|\d+[.)])\s)(.*)$/.exec(lineText);
+  if (!m) return null;
+  const tags = [...new Set(text.split(/[\s,]+/).filter(Boolean))];
+  if (!tags.every((tag) => ONE_TAG.test(tag))) return null;
+  const body = m[2].trimEnd();
+  const ci = body.endsWith('-->') ? body.lastIndexOf('<!--') : -1;
+  const comment = ci >= 0 ? ' ' + body.slice(ci) : '';
+  const { base } = splitTailTags(ci >= 0 ? body.slice(0, ci) : body);
+  return m[1] + [base, ...tags].join(' ') + comment;
 }
 
 /** Commentaire de style en fin de ligne ou de contenu : groupe 1 = JSON */
@@ -357,6 +436,12 @@ function readStyle(json: string): NodeStyle | null {
   if (typeof r.costCumulative === 'boolean') style.costCumulative = r.costCumulative;
   if (typeof r.priority === 'number' && Number.isInteger(r.priority) && r.priority >= 1 && r.priority <= 5) {
     style.priority = r.priority;
+  }
+  if (typeof r.due === 'string' && isIsoDate(r.due)) style.due = r.due;
+  if (typeof r.id === 'string' && NODE_ID.test(r.id)) style.id = r.id;
+  if (Array.isArray(r.links) && r.links.length &&
+      r.links.every((id: unknown) => typeof id === 'string' && NODE_ID.test(id))) {
+    style.links = [...new Set(r.links as string[])];
   }
   return style;
 }
@@ -448,7 +533,7 @@ export function setLineStyle(lineText: string, patch: Record<string, unknown>): 
   const base = (m ? lineText.slice(0, m.index) : lineText).trimEnd();
   const merged: Record<string, unknown> = { ...existing };
   for (const [k, v] of Object.entries(patch)) {
-    if (!['color', 'fold', 'progress', 'cost', 'costCumulative', 'priority'].includes(k)) return null;
+    if (!['color', 'fold', 'progress', 'cost', 'costCumulative', 'priority', 'due', 'id', 'links'].includes(k)) return null;
     if (v === null || (v === false && k !== 'costCumulative')) delete merged[k];
     else merged[k] = v;
   }
@@ -469,6 +554,7 @@ export function parse(source: string): ParseResult {
   const root = buildTree(deepHeadingsToList(content));
   annotateNotes(root, content.split('\n'), collectReferences(content));
   annotateStyles(root);
+  annotateTags(root);
   annotateProgress(root);
   annotateCost(root);
 
@@ -539,7 +625,7 @@ export interface LineEdit {
   insert: string[];
 }
 
-export type NodeEditType = 'rename' | 'addChild' | 'addSibling' | 'delete' | 'move' | 'style' | 'progress';
+export type NodeEditType = 'rename' | 'addChild' | 'addSibling' | 'delete' | 'move' | 'style' | 'progress' | 'tags' | 'link' | 'copyBranch';
 
 /** Où déposer un nœud déplacé, relativement au nœud cible */
 export type MovePosition = 'child' | 'before' | 'after';
@@ -548,7 +634,7 @@ export interface MoveTarget {
   /** Ligne (0-based, fichier complet) du titre du nœud cible */
   line: number;
   /** child : dernier enfant de la cible ; before/after : frère de la cible */
-  position: MovePosition;
+  position?: MovePosition;
 }
 
 const NEW_NODE_TEXT = 'Nouveau nœud';
@@ -605,6 +691,56 @@ function progressEdit(lines: string[], line: number, text: string | undefined): 
   return { start, end, insert };
 }
 
+/** Identifiant lisible tiré du titre, absent de `used` */
+function makeId(content: string, used: Set<string>): string {
+  const slug = splitTailTags(content.replace(/<[^>]*>/g, '').replace(/&[^;\s]+;/g, ' ')).base
+    .replace(/^\s*\[[ xX]\]/, '')
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, '-').slice(0, 40).replace(/^-+|-+$/g, '') || 'noeud';
+  let id = slug;
+  for (let n = 2; used.has(id); n++) id = slug + '-' + n;
+  return id;
+}
+
+/** Relation source -> cible : `links` sur la source, `id` sur la cible si besoin */
+function linkEdit(lines: string[], line: number, target: number): LineEdit | null {
+  if (line === target) return null;
+  const result = parse(lines.join('\n'));
+  const used = new Set<string>();
+  const owners = new Map<string, number>(); // premier nœud portant l'id
+  const nodes = new Map<number, MindmapNode>();
+  (function walk(node: MindmapNode): void {
+    if (node.payload?.lines) {
+      const at = Number(node.payload.lines.split(',')[0]) + result.lineOffset;
+      nodes.set(at, node);
+      const style = node.payload.style as NodeStyle | undefined;
+      if (style?.id) {
+        used.add(style.id);
+        if (!owners.has(style.id)) owners.set(style.id, at);
+      }
+      style?.links?.forEach((id) => used.add(id)); // ne ranime pas une relation orpheline
+    }
+    node.children.forEach(walk);
+  })(result.root);
+  const from = nodes.get(line), to = nodes.get(target);
+  if (!from || !to) return null;
+  let id = (to.payload?.style as NodeStyle | undefined)?.id;
+  let targetText: string | null = lines[target];
+  if (!id || owners.get(id) !== target) { // sans id, ou branche copiée avec son id
+    id = makeId(to.content, used);
+    targetText = setLineStyle(lines[target], { id });
+  }
+  const links = (from.payload?.style as NodeStyle | undefined)?.links ?? [];
+  if (links.includes(id)) return null;
+  const sourceText = setLineStyle(lines[line], { links: [...links, id] });
+  if (sourceText == null || targetText == null) return null;
+  const start = Math.min(line, target), end = Math.max(line, target) + 1;
+  const insert = lines.slice(start, end);
+  insert[line - start] = sourceText;
+  insert[target - start] = targetText;
+  return { start, end, insert };
+}
+
 /**
  * Calcule l'édition à appliquer au document pour une action sur le nœud
  * dont le titre est à `line` (0-based, lignes du fichier complet).
@@ -614,6 +750,10 @@ function progressEdit(lines: string[], line: number, text: string | undefined): 
  * - delete : supprime la section entière (titre, corps et sous-sections)
  * - move : déplace la section entière vers `move` (voir moveSection)
  * - style : `text` = patch JSON des attributs de style (voir setLineStyle)
+ * - tags : `text` = étiquettes de fin de titre (voir setLineTags)
+ * - copyBranch : copie la section entière vers `move` (voir copySection) ;
+ *   `text` = 'link' relie en plus la copie à l'original
+ * - link : trace une relation vers le nœud à la ligne `move.line`
  * Retourne null si l'action est invalide à cet endroit (pas un titre,
  * frère ou suppression de la racine...).
  */
@@ -628,8 +768,25 @@ export function nodeEdit(
 
   if (type === 'progress') return progressEdit(lines, line, text);
 
+  if (type === 'link') {
+    return move && typeof move.line === 'number' ? linkEdit(lines, line, move.line) : null;
+  }
+
+  if (type === 'copyBranch') {
+    if (!move || typeof move.line !== 'number' || !move.position) return null;
+    return copySection(lines, line, move.line, move.position, text === 'link');
+  }
+
+  if (type === 'tags') {
+    if (typeof text !== 'string') return null;
+    if (headingDepths(lines)[line] === 0 && /^#+\s/.test(lines[line])) return null;
+    const tagged = setLineTags(lines[line], text);
+    if (tagged == null || tagged === lines[line]) return null;
+    return { start: line, end: line + 1, insert: [tagged] };
+  }
+
   if (type === 'move') {
-    if (!move || typeof move.line !== 'number') return null;
+    if (!move || typeof move.line !== 'number' || !move.position) return null;
     return moveSection(lines, line, move.line, move.position);
   }
 
@@ -708,6 +865,111 @@ function insertionPoint(lines: string[], line: number, end: number): number {
 }
 
 /**
+ * Place d'une section déposée sur `target` : ligne d'insertion et niveau de
+ * titre. null si le dépôt est invalide (section racine ou absente, frère de
+ * la racine, dépôt dans sa propre branche).
+ */
+function dropPlace(
+  lines: string[],
+  depths: number[],
+  line: number,
+  target: number,
+  position: MovePosition
+): { ins: number; delta: number; srcEnd: number; blockEnd: number } | null {
+  if (target < 0 || target >= lines.length) return null;
+  if (position !== 'child' && position !== 'before' && position !== 'after') return null;
+  const ds = depths[line];
+  const dt = depths[target];
+  if (!ds || !dt || ds <= 1) return null; // ni déplacement ni copie de la racine
+  if (position !== 'child' && dt <= 1) return null; // pas de frère pour la racine
+
+  const srcEnd = sectionEnd(depths, line, ds);
+  if (target >= line && target < srcEnd) return null; // dans sa propre branche
+
+  return {
+    ins: position === 'before' ? target : insertionPoint(lines, target, sectionEnd(depths, target, dt)),
+    delta: (position === 'child' ? dt + 1 : dt) - ds,
+    srcEnd,
+    blockEnd: insertionPoint(lines, line, srcEnd), // sans les lignes vides finales
+  };
+}
+
+/** Lignes [start, end) avec les niveaux de titre décalés de `delta` */
+function shiftHeadings(lines: string[], depths: number[], start: number, end: number, delta: number): string[] {
+  return lines.slice(start, end).map((l, i) => {
+    const d = depths[start + i];
+    return d ? '#'.repeat(d + delta) + l.slice(d) : l;
+  });
+}
+
+/**
+ * Copie la section (titre, corps, sous-sections) dont le titre est à `line`
+ * vers la cible, comme moveSection mais sans toucher à l'original. Un
+ * identifiant désigne un seul nœud : ceux de la branche ne sont pas copiés,
+ * sauf s'ils servent à une relation interne, alors refaite entre les copies.
+ * `link` : trace en plus une relation de la copie vers l'original.
+ */
+export function copySection(
+  lines: string[],
+  line: number,
+  target: number,
+  position: MovePosition,
+  link = false
+): LineEdit | null {
+  const depths = headingDepths(lines);
+  const place = dropPlace(lines, depths, line, target, position);
+  if (!place) return null;
+  const { ins, delta, srcEnd, blockEnd } = place;
+  const block = shiftHeadings(lines, depths, line, blockEnd, delta);
+
+  const result = parse(lines.join('\n'));
+  const used = new Set<string>();
+  const copied: { at: number; node: MindmapNode; style: NodeStyle }[] = [];
+  (function walk(node: MindmapNode): void {
+    const style = node.payload?.style as NodeStyle | undefined;
+    if (style?.id) used.add(style.id);
+    style?.links?.forEach((id) => used.add(id));
+    if (style && node.payload?.lines) {
+      const at = Number(node.payload.lines.split(',')[0]) + result.lineOffset - line;
+      if (at >= 0 && at < block.length) copied.push({ at, node, style });
+    }
+    node.children.forEach(walk);
+  })(result.root);
+  const internal = new Set(copied.flatMap(({ style }) => style.links ?? []));
+  const renamed = new Map<string, string>();
+  for (const { at, node, style } of copied) {
+    if (!style.id) continue;
+    let id: string | null = null;
+    if (internal.has(style.id) && !renamed.has(style.id)) {
+      id = makeId(node.content, used);
+      used.add(id);
+      renamed.set(style.id, id);
+    }
+    block[at] = setLineStyle(block[at], { id }) ?? block[at];
+  }
+  for (const { at, style } of copied) {
+    if (!style.links?.some((id) => renamed.has(id))) continue;
+    block[at] = setLineStyle(block[at], { links: style.links.map((id) => renamed.get(id) ?? id) }) ?? block[at];
+  }
+
+  // ligne vide de séparation si l'original en a une (en fin de fichier, la
+  // dernière ligne vide n'est que le saut de ligne final)
+  const spaced = srcEnd < lines.length ? blockEnd < srcEnd : lines[line - 1]?.trim() === '';
+  const lead = spaced && position !== 'before' ? [''] : [];
+  const insert = [...lead, ...block, ...(spaced && position === 'before' ? [''] : [])];
+  const plain: LineEdit = { start: ins, end: ins, insert };
+  if (!link) return plain;
+
+  const after = [...lines.slice(0, ins), ...insert, ...lines.slice(ins)];
+  const relation = linkEdit(after, ins + lead.length, ins <= line ? line + insert.length : line);
+  if (!relation) return plain;
+  after.splice(relation.start, relation.end - relation.start, ...relation.insert);
+  // une seule édition, de l'original à la copie
+  const start = Math.min(ins, line), end = Math.max(ins, line + 1);
+  return { start, end, insert: after.slice(start, end + insert.length) };
+}
+
+/**
  * Déplace la section (titre, corps, sous-sections) dont le titre est à
  * `line` : dernier enfant de la cible (`child`), ou frère juste avant /
  * juste après elle (`before` / `after`). Les niveaux de titre de toute la
@@ -724,39 +986,11 @@ export function moveSection(
   target: number,
   position: MovePosition
 ): LineEdit | null {
-  if (target < 0 || target >= lines.length) return null;
-  if (position !== 'child' && position !== 'before' && position !== 'after') return null;
   const depths = headingDepths(lines);
-  const ds = depths[line];
-  const dt = depths[target];
-  if (!ds || !dt || ds <= 1) return null; // la racine ne se déplace pas
-  if (position !== 'child' && dt <= 1) return null; // pas de frère pour la racine
-
-  const srcEnd = sectionEnd(depths, line, ds);
-  if (target >= line && target < srcEnd) return null; // dans sa propre branche
-
-  const targetEnd = sectionEnd(depths, target, dt);
-  let ins: number;
-  let newDepth: number;
-  if (position === 'child') {
-    ins = insertionPoint(lines, target, targetEnd);
-    newDepth = dt + 1;
-  } else if (position === 'before') {
-    ins = target;
-    newDepth = dt;
-  } else {
-    ins = insertionPoint(lines, target, targetEnd);
-    newDepth = dt;
-  }
-
-  // la branche, sans ses lignes vides finales, niveaux de titre décalés
-  let blockEnd = srcEnd;
-  while (blockEnd > line + 1 && lines[blockEnd - 1].trim() === '') blockEnd--;
-  const delta = newDepth - ds;
-  const block = lines.slice(line, blockEnd).map((l, i) => {
-    const d = depths[line + i];
-    return d ? '#'.repeat(d + delta) + l.slice(d) : l;
-  });
+  const place = dropPlace(lines, depths, line, target, position);
+  if (!place) return null;
+  const { ins, delta, srcEnd, blockEnd } = place;
+  const block = shiftHeadings(lines, depths, line, blockEnd, delta);
   // ligne vide de séparation conservée si la branche en avait une
   if (blockEnd < srcEnd) block.push('');
 
@@ -843,6 +1077,12 @@ ${base}
   .mm-match > rect { stroke: #f59f00; stroke-width: 3px; }
   .mm-match-current > rect { stroke: #e8590c; stroke-width: 4px; }
   .mm-dim, .mm-priority-dim { opacity: 0.3; }
+  .mm-link-hint {
+    position: fixed; top: 10px; left: 50%; transform: translateX(-50%); z-index: 17;
+    padding: 6px 12px; border-radius: 8px; background: #c2410c; color: #fff;
+    box-shadow: 0 4px 14px rgba(0,0,0,0.2); font: 12px sans-serif;
+  }
+  .mm-linking { cursor: crosshair; }
   .mm-search {
     position: fixed; top: 10px; left: 50%; transform: translateX(-50%); z-index: 16;
     display: flex; align-items: center; gap: 4px; padding: 4px 6px; border-radius: 8px;
@@ -1075,13 +1315,13 @@ ${base}
   .mm-menu button:hover { background: #eaeef2; }
   .mm-progress-control { padding: 8px 12px; border-top: 1px solid #d0d7de; }
   .mm-progress-control label { display: flex; flex-direction: column; gap: 5px; font: 12px sans-serif; }
-  .mm-progress-control select, .mm-metadata-control input[type="number"] {
+  .mm-progress-control select, .mm-metadata-control input:not([type="checkbox"]) {
     padding: 5px; border-radius: 4px; border: 1px solid var(--vscode-input-border, #d0d7de);
     background: var(--vscode-input-background, #fff); color: var(--vscode-input-foreground, #24292e);
     font: inherit;
   }
   .mm-metadata-control { display: flex; flex-direction: column; gap: 8px; }
-  .mm-metadata-control input[type="number"] { box-sizing: border-box; width: 100%; }
+  .mm-metadata-control input:not([type="checkbox"]) { box-sizing: border-box; width: 100%; }
   .mm-metadata-control .mm-cost-mode { flex-direction: row; align-items: center; }
   .mm-metadata-control input:disabled { opacity: .5; }
   .mm-menu .mm-metadata-control button {
@@ -1101,7 +1341,7 @@ ${base}
     .mm-menu button:hover { background: #094771; }
     .mm-swatches { border-top-color: #454545; }
     .mm-progress-control { border-top-color: #454545; }
-    .mm-progress-control select, .mm-metadata-control input[type="number"] {
+    .mm-progress-control select, .mm-metadata-control input:not([type="checkbox"]) {
       background: var(--vscode-input-background, #3c3c3c); color: var(--vscode-input-foreground, #fff);
     }
     .mm-menu .mm-metadata-control button { border-color: #555; }
@@ -1145,6 +1385,8 @@ ${base}
       <label><input type="checkbox" name="mm-priority-filter" value="4"> 4</label>
       <label><input type="checkbox" name="mm-priority-filter" value="5"> 5</label>
     </fieldset>
+    <div class="mm-view-field mm-view-field-row"><label for="mm-filter-due">Échéance</label><select id="mm-filter-due"><option value="">Toutes</option><option value="overdue">En retard</option><option value="week">Dans les 7 jours</option><option value="any">Avec échéance</option></select></div>
+    <fieldset class="mm-priority-filter mm-view-field-row" id="mm-filter-tags" hidden><legend>Étiquettes</legend></fieldset>
     <div class="mm-view-actions"><button type="button" id="mm-filter-clear">Effacer les filtres</button></div>
   </section>
   <section class="mm-view-section" aria-labelledby="mm-saved-title">
@@ -1183,7 +1425,7 @@ ${VIEW_STATE_JS}
   let cachedFolds = null;
   let savedViews = DATA.views || [];
   let savingView = false;
-  const viewState = { focus: null, keyword: '', checkbox: 'all', priorities: [] };
+  const viewState = { focus: null, keyword: '', checkbox: 'all', priorities: [], due: '', tags: [] };
 
   function styledFoldKeys(root) {
     const tree = window.mindmapViewState.prepare(root, { focus: null, keyword: '', checkbox: 'all' });
@@ -1258,13 +1500,16 @@ ${VIEW_STATE_JS}
     });
     // clic droit -> ajouter un enfant/frère, supprimer la branche
     // (text : patch JSON des attributs pour l'action 'style')
+    // (pour 'link', le 3e argument est la ligne du nœud cible)
     onAction = (action, line, text) => {
-      sendEdit({ type: action, line: line + lineOffset, text });
+      if (action === 'link') sendEdit({ type: action, line: line + lineOffset, target: { line: text + lineOffset } });
+      else sendEdit({ type: action, line: line + lineOffset, text });
     };
     window.mindmapNavigation.attachActions('#mindmap', onAction);
-    // glisser-déposer -> déplacement de la branche
-    window.mindmapNavigation.attachMoving('#mindmap', (line, target, position) => {
-      sendEdit({ type: 'move', line: line + lineOffset, target: { line: target + lineOffset, position } });
+    // glisser-déposer -> déplacement de la branche ; Alt : copie, Alt+Maj :
+    // copie reliée ('copyBranch' : 'copy' est déjà le presse-papiers)
+    window.mindmapNavigation.attachMoving('#mindmap', (line, target, position, mode) => {
+      sendEdit({ type: mode ? 'copyBranch' : 'move', text: mode, line: line + lineOffset, target: { line: target + lineOffset, position } });
     });
   }
 
@@ -1281,6 +1526,27 @@ ${VIEW_STATE_JS}
   const keyword = document.getElementById('mm-filter-keyword');
   const checkbox = document.getElementById('mm-filter-checkbox');
   const priorityFilters = Array.from(document.querySelectorAll('input[name="mm-priority-filter"]'));
+  const dueFilter = document.getElementById('mm-filter-due');
+  const tagFilter = document.getElementById('mm-filter-tags');
+  // étiquettes du document, plus celles filtrées qui en ont disparu
+  function refreshTagFilter() {
+    const tags = new Set(viewState.tags);
+    (function walk(node) {
+      ((node.payload && node.payload.tags) || []).forEach((tag) => tags.add(tag));
+      (node.children || []).forEach(walk);
+    })(latest.root);
+    tagFilter.querySelectorAll('label').forEach((label) => label.remove());
+    tagFilter.hidden = !tags.size;
+    Array.from(tags).sort((a, b) => a.localeCompare(b)).forEach((tag) => {
+      const label = document.createElement('label');
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.value = tag;
+      input.checked = viewState.tags.includes(tag);
+      label.append(input, ' ' + tag);
+      tagFilter.append(label);
+    });
+  }
   const saveButton = document.getElementById('mm-view-save');
   const deleteButton = document.getElementById('mm-view-delete');
   function refreshViewControls() {
@@ -1294,6 +1560,8 @@ ${VIEW_STATE_JS}
     keyword.value = viewState.keyword;
     checkbox.value = viewState.checkbox;
     priorityFilters.forEach((input) => { input.checked = viewState.priorities.includes(Number(input.value)); });
+    dueFilter.value = viewState.due;
+    refreshTagFilter();
     focusStatus.textContent = viewState.missingFocus ? 'Nœud focalisé introuvable : focus désactivé.' :
       (viewState.focus ? 'Focus actif' : 'Carte complète');
   }
@@ -1335,8 +1603,15 @@ ${VIEW_STATE_JS}
     viewState.priorities = priorityFilters.filter((item) => item.checked).map((item) => Number(item.value));
     redrawView();
   }));
+  dueFilter.addEventListener('change', () => { viewState.due = dueFilter.value; redrawView(); });
+  // (pas de refreshViewControls : la case garde le focus clavier)
+  tagFilter.addEventListener('change', () => {
+    viewState.tags = Array.from(tagFilter.querySelectorAll('input:checked')).map((input) => input.value);
+    apply(latest);
+  });
   document.getElementById('mm-filter-clear').addEventListener('click', () => {
-    viewState.keyword = ''; viewState.checkbox = 'all'; viewState.priorities = []; redrawView();
+    viewState.keyword = ''; viewState.checkbox = 'all'; viewState.priorities = [];
+    viewState.due = ''; viewState.tags = []; redrawView();
   });
   document.getElementById('mm-view-apply').addEventListener('click', () => {
     const v = savedViews.find((item) => item.name === viewList.value);
@@ -1348,6 +1623,8 @@ ${VIEW_STATE_JS}
     viewState.keyword = v.keyword;
     viewState.checkbox = v.checkbox;
     viewState.priorities = (v.priorities || []).slice();
+    viewState.due = v.due || '';
+    viewState.tags = (v.tags || []).slice();
     redrawView();
     cachedFolds = v.folded.slice();
     if (renderer.setFolds) renderer.setFolds(cachedFolds, styledFoldKeys(latest.root));
@@ -1370,6 +1647,8 @@ ${VIEW_STATE_JS}
       name, layout: selectedLayout, direction: selectedDirection, focus: viewState.focus, keyword: viewState.keyword,
       checkbox: viewState.checkbox, folded: renderer.getFolds ? renderer.getFolds() : (cachedFolds || []),
       ...(viewState.priorities.length ? { priorities: viewState.priorities.slice() } : {}),
+      ...(viewState.due ? { due: viewState.due } : {}),
+      ...(viewState.tags.length ? { tags: viewState.tags.slice() } : {}),
     });
   });
   deleteButton.addEventListener('click', () => {
@@ -1463,7 +1742,7 @@ ${VIEW_STATE_JS}
   // Mises a jour poussees par "mindmap serve" (SSE)
   if (DATA.live) {
     const es = new EventSource('/events');
-    es.onmessage = (ev) => apply(JSON.parse(ev.data));
+    es.onmessage = (ev) => { apply(JSON.parse(ev.data)); refreshViewControls(); };
   }
 </script>
 </body>

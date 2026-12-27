@@ -17,6 +17,10 @@ export interface MindmapNode {
     style?: Record<string, unknown>;
     progress?: { value: number; count: number; calculated: boolean; task: boolean };
     cost?: { value: number | null; cumulative: boolean };
+    /** Étiquettes du titre (#sujet, @personne), où qu'elles soient */
+    tags?: string[];
+    /** Celles qui terminent le titre : affichées en badges, hors du texte */
+    tailTags?: string[];
   };
 }
 

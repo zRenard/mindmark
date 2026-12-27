@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.5.0
+
+- `Alt`+glisser copie une branche au lieu de la déplacer ; `Alt+Maj` relie en
+  plus la copie à l'original
+- Échéances : date réglable par clic droit, badge rouge en retard et orange
+  dans les 7 jours, filtre dans le panneau Vues
+- Étiquettes `#sujet` et `@personne` dans les titres : badges en fin de titre,
+  modification par clic droit, filtre dans le panneau Vues
+- Relations : flèches entre nœuds de branches différentes, créées par clic
+  droit et conservées après renommage ou déplacement
+- `Ctrl+clic` (`Cmd+clic` sur Mac) sur le bouton `+` ou `−` d'un nœud :
+  déplie toute sa branche, sous-nœuds compris
+
 ## 0.4.0
 
 - Focus sur une branche, filtres hiérarchiques par texte et cases à cocher

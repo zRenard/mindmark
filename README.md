@@ -53,6 +53,8 @@ Navigation et édition entre l'éditeur et la vue :
 
 - `Ctrl+clic` (`Cmd+clic` sur Mac) sur un nœud → le curseur saute sur le titre
   correspondant dans le fichier
+- `Ctrl+clic` (`Cmd+clic` sur Mac) sur le bouton `+` ou `−` d'un nœud → toute
+  sa branche est dépliée, sous-nœuds compris (`tree`, `map`, `radial`)
 - déplacer le curseur dans le fichier → le nœud correspondant est surligné en
   orange dans la vue (le titre de la section courante, ou le plus proche au-dessus)
 - **double-clic sur un nœud → renommage** : un champ s'ouvre sur place,
@@ -75,6 +77,12 @@ Navigation et édition entre l'éditeur et la vue :
   bas, sauf en `tree` avec `direction: up | down` (de gauche à droite).
   `Échap` annule. La racine ne se déplace pas, et une branche ne peut pas
   être déposée dans ses propres descendants.
+- **`Alt`+glisser → copie de la branche** (`Option` sur Mac), au même endroit
+  qu'un déplacement ; l'original ne bouge pas. `Alt+Maj` relie en plus la copie
+  à l'original par une [relation](#relations). C'est l'état des touches au
+  dépôt qui compte, l'étiquette l'indique. La copie garde progression, coût,
+  échéance et étiquettes ; les relations internes à la branche sont refaites
+  entre les copies.
 
 Toutes ces interactions fonctionnent dans les quatre dispositions.
 
@@ -160,6 +168,53 @@ estompés ; `Entrée` / `Maj+Entrée` (ou `↓` / `↑`) passent d'un résultat 
 l'autre en centrant la vue. Les résultats suivent les modifications du
 fichier. Dans VSCode, `Ctrl+F` est relayé à la carte par la commande
 « Mindmap : rechercher dans la carte » quand elle a le focus.
+
+### Échéances
+
+Clic droit → **Échéance** enregistre une date dans le commentaire du nœud :
+
+```markdown
+- [ ] Livrer la maquette <!-- {"due": "2027-01-15"} -->
+```
+
+Le badge est rouge si la date est passée, orange si elle tombe dans les
+7 jours, gris sinon. Une tâche cochée ou un parent à 100 % n'est jamais en
+retard. Le panneau **Vues** filtre les nœuds en retard, à échéance dans les
+7 jours, ou qui ont une échéance.
+
+### Étiquettes
+
+Une étiquette s'écrit dans le titre : `#sujet` ou `@personne`.
+
+```markdown
+## Corriger la connexion #bug @marie
+```
+
+- En fin de titre, elle est affichée en badge ; au milieu d'une phrase, elle
+  reste dans le texte. Dans les deux cas elle sert au filtre.
+- Elle commence par une lettre et suit un espace : `#12`, `C#`, `a@b.fr` ou
+  `@types/node` n'en sont pas. Le code et les liens sont ignorés.
+- Clic droit → **Étiquettes** modifie celles de fin de titre.
+- Le panneau **Vues** liste celles du document. Cocher plusieurs sujets garde
+  les nœuds qui en ont au moins un, de même pour les personnes ; un sujet et
+  une personne cochés ensemble doivent être tous les deux sur le nœud.
+
+### Relations
+
+Clic droit → **Relier à un autre nœud…**, puis clic sur la cible (`Échap`
+annule) : une flèche relie les deux nœuds, dans toutes les dispositions.
+
+```markdown
+## Connexion v2 <!-- {"links": ["connexion"]} -->
+## Connexion <!-- {"id": "connexion"} -->
+```
+
+L'identifiant est créé depuis le titre de la cible et ne change plus : la
+relation résiste aux renommages et aux déplacements. Si une extrémité est dans
+une branche repliée, la flèche, plus claire, part de l'ancêtre visible. Une
+cible supprimée ou filtrée n'affiche rien ; si deux nœuds ont le même
+identifiant, le premier est la cible. Clic droit → **Retirer la relation**, sur
+la source ou la cible.
 
 ### Focus, vues et filtres
 
@@ -390,7 +445,8 @@ qui les définissent.
   double-clic, ajout/suppression de nœuds au clic droit, déplacement par
   glisser-déposer, export PNG/SVG, attributs de style par nœud, notes avec
   images
-- **v3 (en cours)** : raccourcis clavier ✓, recherche ✓, métriques ✓
+- **v3 (en cours)** : raccourcis clavier ✓, recherche ✓, métriques ✓,
+  échéances ✓, étiquettes ✓, relations ✓
 - **Publication** ✓ : extension 0.1.0 sur le
   [Marketplace](https://marketplace.visualstudio.com/items?itemName=zrenard.zrenard-mindmark)
 

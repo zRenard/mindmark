@@ -19,8 +19,9 @@ nœud, signalée par 📝 : aperçu au survol, note complète mise en forme au c
 | Geste | Effet dans le markdown |
 | --- | --- |
 | Double-clic sur un nœud | Renomme le titre |
-| Clic droit | Renommer, ajouter, supprimer, régler couleur, repli, progression, coût ou priorité |
+| Clic droit | Renommer, ajouter, supprimer, relier, régler couleur, repli, progression, coût, priorité, échéance ou étiquettes |
 | Glisser-déposer un nœud | Déplace la branche entière (niveaux `#` réajustés) |
+| `Alt`+glisser un nœud | Copie la branche ; `Alt+Maj` relie en plus la copie à l'original |
 | `Ctrl+clic` sur un nœud | Place le curseur sur le titre correspondant |
 | `Tab` / `Entrée` (nœud sélectionné) | Ajoute un enfant / un frère, prêt à être renommé |
 | `F2` / `Suppr` | Renomme / supprime la branche |
@@ -71,12 +72,25 @@ cumul est activé, puis retrouvé en le désactivant. Désactiver le cumul sans
 saisir de coût laisse le coût non défini.
 La priorité est indépendante des autres nœuds.
 
+## Échéances, étiquettes et relations
+
+- **Échéance** (clic droit) : badge rouge en retard, orange dans les 7 jours ;
+  `{"due": "2027-01-15"}` dans le commentaire du nœud
+- **Étiquettes** : `#sujet` et `@personne` écrits à la fin du titre deviennent
+  des badges, modifiables par clic droit
+- **Relations** : clic droit → « Relier à un autre nœud… », puis clic sur la
+  cible ; la flèche résiste aux renommages et aux déplacements
+
+Le panneau **Vues** filtre par échéance et par étiquette.
+
 ## Clavier et recherche
 
 Un clic sélectionne un nœud ; les flèches passent au nœud voisin dans la
 direction choisie, `Espace` plie ou déplie, `Début` revient à la racine. Les boutons **N1**,
 **N2**, **N3** (ou les touches `1`, `2`, `3`) déplient la carte jusqu'au
 niveau choisi, replient le reste et la recentrent.
+`Ctrl+clic` (`Cmd+clic` sur Mac) sur le bouton `+` ou `−` d'un nœud déplie
+toute sa branche, sous-nœuds compris.
 `?` (ou le bouton ⌨) affiche tous les raccourcis.
 
 `Ctrl+F` (ou `/`, ou le bouton 🔍) recherche dans les titres et les notes,

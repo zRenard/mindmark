@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { parse, renderHtml, nodeEdit, NodeEditType, isSavedView, SavedView } from '@mindmark/core';
 
-const EDIT_TYPES: NodeEditType[] = ['rename', 'addChild', 'addSibling', 'delete', 'move', 'style', 'progress'];
+const EDIT_TYPES: NodeEditType[] = ['rename', 'addChild', 'addSibling', 'delete', 'move', 'style', 'progress', 'tags', 'link', 'copyBranch'];
 
 const DEBOUNCE_MS = 300;
 
@@ -226,7 +226,7 @@ export function activate(context: vscode.ExtensionContext) {
           const lines = document.getText().split(/\r?\n/);
           const edit = nodeEdit(lines, msg.type, msg.line, msg.text, msg.target);
           if (!edit) {
-            if (msg.type === 'progress' || msg.type === 'style') {
+            if (['progress', 'style', 'tags', 'link', 'copyBranch'].includes(msg.type)) {
               vscode.window.showWarningMessage('Mindmark : modification inchangée ou non valide.');
             }
             return;
