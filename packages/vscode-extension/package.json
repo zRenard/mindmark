@@ -93,6 +93,6 @@
     "@types/vscode": "^1.90.0",
     "@vscode/vsce": "^4.1.1",
     "esbuild": "^0.28.0",
-    "typescript": "^5.5.0"
+    "typescript": "^7.0.0"
   }
 }
