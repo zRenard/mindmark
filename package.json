@@ -16,7 +16,7 @@
   },
   "devDependencies": {
     "d3": "^7.9.0",
-    "jsdom": "^24.1.0",
+    "jsdom": "^31.0.0",
     "typescript": "^5.5.0"
   }
 }
